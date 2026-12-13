@@ -35,34 +35,46 @@ async function requireAdmin(): Promise<void> {
   }
 }
 
-/**
- * 매출 팩트 테이블 청크 적재. `reset=true` 인 첫 호출에서 테이블 전체 삭제 후 삽입.
- *
- * Why 서버 액션: 팩트 테이블 RLS가 service_role만 쓰기 허용으로 하드닝됨.
- * 브라우저의 anon/authenticated 세션으로는 INSERT가 RLS로 거부되므로,
- * 관리자 게이트를 재검증한 뒤 service role 클라이언트로 우회한다.
- */
-export async function commitSalesChunk(
-  table: SalesTable,
-  rows: Row[],
-  opts: { reset: boolean },
-): Promise<Result> {
+// ── 원자적 교체 (V2, supabase/sales_weekly_v3.sql) ──────────────────────────
+// 예전: real 테이블을 통째 delete → 500행씩 insert (비원자적 — 중간 실패 시 반쯤 빈 테이블).
+// 지금: staging 비우기 → staging 에 청크 적재 → swap RPC 1회(트랜잭션)로 교체.
+//       당월(sales_offline_month)은 swap 안에서 주간 스냅샷(V1)도 함께 저장된다.
+// 관리자 확인은 각 액션에서 다시 하고, DB 호출은 service_role(정의자 함수가 허용).
+
+/** DB 함수/테이블이 아직 없을 때 — 마이그레이션 안내로 바꿔 보여준다. */
+function explain(msg: string): string {
+  if (/function .* does not exist|could not find the function|relation .* does not exist|_staging/i.test(msg)) {
+    return `${msg} — supabase/sales_weekly_v3.sql 을 SQL Editor 에서 먼저 실행하세요.`;
+  }
+  return msg;
+}
+
+/** 1단계: staging 비우기 */
+export async function beginSalesUpload(table: SalesTable): Promise<Result> {
   if (!ALLOWED.has(table)) return { ok: false, error: `허용되지 않은 테이블: ${table}` };
   await requireAdmin();
-  // 방어선: reset=true + rows 0행 조합은 테이블만 비우는 사일런트 실패 경로. 클라이언트가 파싱 실패/0행을 잘못 확정 보낸 경우에도 서버에서 거부해 데이터 손실을 막는다.
-  if (opts.reset && rows.length === 0) {
-    return { ok: false, error: "0행으로는 테이블을 교체할 수 없습니다 (안전 가드). 파일 파싱 결과를 확인하세요." };
-  }
-  const supabase = createServiceClient();
+  const { error } = await createServiceClient().rpc("clear_sales_staging", { p_table: table });
+  if (error) return { ok: false, error: explain(`staging 초기화 실패: ${error.message}`) };
+  return { ok: true, count: 0 };
+}
 
-  if (opts.reset) {
-    const { error: delErr } = await supabase.from(table).delete().neq("id", -1);
-    if (delErr) return { ok: false, error: `삭제 실패: ${delErr.message}` };
-  }
+/** 2단계: staging 에 청크 적재 (real 은 아직 그대로) */
+export async function stageSalesChunk(table: SalesTable, rows: Row[]): Promise<Result> {
+  if (!ALLOWED.has(table)) return { ok: false, error: `허용되지 않은 테이블: ${table}` };
+  await requireAdmin();
   if (rows.length === 0) return { ok: true, count: 0 };
-  const { error } = await supabase.from(table).insert(rows);
-  if (error) return { ok: false, error: `적재 실패: ${error.message}` };
+  const { error } = await createServiceClient().from(`${table}_staging`).insert(rows);
+  if (error) return { ok: false, error: explain(`적재 실패: ${error.message}`) };
   return { ok: true, count: rows.length };
+}
+
+/** 3단계: 한 번에 교체 (실패하면 real 은 이전 데이터 그대로) */
+export async function finishSalesUpload(table: SalesTable): Promise<Result> {
+  if (!ALLOWED.has(table)) return { ok: false, error: `허용되지 않은 테이블: ${table}` };
+  await requireAdmin();
+  const { data, error } = await createServiceClient().rpc("swap_sales_from_staging", { p_table: table });
+  if (error) return { ok: false, error: explain(`교체 실패: ${error.message}`) };
+  return { ok: true, count: Number(data) || 0 };
 }
 
 /**

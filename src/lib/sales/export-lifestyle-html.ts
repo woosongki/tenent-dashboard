@@ -14,6 +14,18 @@ export const LIFESTYLE_COLORS = {
   closed: "#fda4af",      // 퇴점
 } as const;
 
+/**
+ * 성장/하락 칸 배경 — 매트릭스·보고서 공용 (V3). ±30%에서 가장 진하게.
+ * 신규=보라, 퇴점=회색, 그 외 성장 초록 / 하락 빨강.
+ */
+export function growthBg(pct: number | null, kind?: "new" | "closed" | "existing"): string {
+  if (kind === "new") return "rgba(167,139,250,.28)";
+  if (kind === "closed") return "rgba(148,163,184,.25)";
+  if (pct == null || !Number.isFinite(pct)) return "transparent";
+  const a = 0.1 + 0.55 * Math.min(1, Math.abs(pct) / 30);
+  return pct >= 0 ? `rgba(13,158,110,${a.toFixed(2)})` : `rgba(229,62,62,${a.toFixed(2)})`;
+}
+
 export interface LifestyleExportInput {
   report: LifestyleReport;
   trend: LifestyleTrend | null;

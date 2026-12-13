@@ -469,7 +469,8 @@ async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col:
     if (error) throw new Error(`${table}: ${error.message}`);
     // 동적 select 문자열로 인해 data 타입이 GenericStringError로 좁혀지지 못함 → unknown 경유 캐스팅.
     const rows = (data as unknown as Record<string, unknown>[]) ?? [];
-    all.push(...rows.map((r) => ({ ...(r as unknown as OffRow), p: r[col] as string })));
+    // area_raw 는 numeric(V8) — 숫자로 확정해 이후 += 가 문자열 이어붙이기가 되지 않게.
+    all.push(...rows.map((r) => ({ ...(r as unknown as OffRow), area_raw: Number(r.area_raw) || 0, p: r[col] as string })));
     if (rows.length < PAGE) break;
     from += PAGE;
   }

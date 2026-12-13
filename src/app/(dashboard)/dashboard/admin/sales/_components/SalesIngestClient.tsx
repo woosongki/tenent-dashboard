@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { buildOfflineRows, buildOnlineRows, buildOfflineMonthlyHistRows, dedupe } from "@/lib/sales/ingest";
-import { commitSalesChunk, commitOfflineHistChunk, type SalesTable } from "../_actions";
+import { beginSalesUpload, stageSalesChunk, finishSalesUpload, commitOfflineHistChunk, type SalesTable } from "../_actions";
 
 type Kind = "offline" | "online" | "offlineHist";
 type DatasetId = "offlineMonth" | "offlineCum" | "onlineMonth" | "onlineCum" | "offlineMonthlyHist";
@@ -160,7 +160,7 @@ export default function SalesIngestClient() {
       const scope = d.kind === "offlineHist" && p.years?.length ? ` (${p.years.join("·")}년 교체)` : "";
       return `· ${d.no}. ${d.title} → ${won(p.count)}행${scope}`;
     }).join("\n");
-    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 전체 삭제 후 재삽입, 월별 이력은 파일에 담긴 연도만 교체.\n\n${summary}\n\n진행할까요?`)) return;
+    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 모두 올린 뒤 한 번에 교체(실패 시 기존 유지), 당월은 주간 스냅샷도 저장. 월별 이력은 파일에 담긴 연도만 교체.\n\n${summary}\n\n진행할까요?`)) return;
 
     setCommitting(true);
     for (const def of targets) {
@@ -171,14 +171,26 @@ export default function SalesIngestClient() {
         // 0행은 상위 canCommit 가드로 이미 차단됨. 방어적으로 스킵 (UI 우회 방지).
         if (parsed.rows.length === 0) throw new Error("파싱 0행 — 확정을 스킵합니다");
         const C = 500;
-        for (let i = 0; i < parsed.rows.length; i += C) {
-          const chunk = parsed.rows.slice(i, i + C);
-          // hist: 첫 청크에서 파일에 담긴 연도만 삭제 — 그 외 과거 연도는 보존.
-          const res = def.kind === "offlineHist"
-            ? await commitOfflineHistChunk(chunk, { resetYears: i === 0 ? (parsed.years ?? []) : [] })
-            : await commitSalesChunk(def.table as SalesTable, chunk, { reset: i === 0 });
-          if (!res.ok) throw new Error(`@${i}행: ${res.error}`);
-          setProgress((p) => ({ ...p, [def.id]: Math.min(i + C, parsed.rows.length) }));
+        if (def.kind === "offlineHist") {
+          for (let i = 0; i < parsed.rows.length; i += C) {
+            const chunk = parsed.rows.slice(i, i + C);
+            // hist: 첫 청크에서 파일에 담긴 연도만 삭제 — 그 외 과거 연도는 보존.
+            const res = await commitOfflineHistChunk(chunk, { resetYears: i === 0 ? (parsed.years ?? []) : [] });
+            if (!res.ok) throw new Error(`@${i}행: ${res.error}`);
+            setProgress((p) => ({ ...p, [def.id]: Math.min(i + C, parsed.rows.length) }));
+          }
+        } else {
+          // V2: staging 에 다 넣은 뒤 한 번에 교체 — 도중에 실패해도 기존 데이터는 그대로.
+          const table = def.table as SalesTable;
+          const begin = await beginSalesUpload(table);
+          if (!begin.ok) throw new Error(begin.error);
+          for (let i = 0; i < parsed.rows.length; i += C) {
+            const res = await stageSalesChunk(table, parsed.rows.slice(i, i + C));
+            if (!res.ok) throw new Error(`@${i}행: ${res.error} (기존 데이터는 바뀌지 않았습니다)`);
+            setProgress((p) => ({ ...p, [def.id]: Math.min(i + C, parsed.rows.length) }));
+          }
+          const fin = await finishSalesUpload(table);
+          if (!fin.ok) throw new Error(`${fin.error} (기존 데이터는 바뀌지 않았습니다)`);
         }
         setPhase((p) => ({ ...p, [def.id]: "done" }));
       } catch (e) {

@@ -3,9 +3,13 @@
 import { Fragment, useMemo, useState } from "react";
 import type { LifestyleReport, LifestyleReportPair, LifestyleStoreLine, LifestyleBrandLine, LifestyleScope } from "@/lib/sales/lifestyleReport";
 import DecompositionView from "./DecompositionView";
+import { MatrixView, MoversView } from "./LifestyleMatrix";
+import { CommentButton, CommentEditor } from "./LifestyleComments";
 import type { LifestyleTrendPair } from "@/lib/sales/lifestyleReport";
-import type { LifestyleTrend } from "@/lib/sales/lifestyleReportCore";
+import { commentKey, computeProjection, monthSalesFromTrend, type LifestyleTrend, type MonthProjection, type ReportComment, type WeekDelta } from "@/lib/sales/lifestyleReportCore";
+import { daysInMonth } from "@/lib/sales/periods";
 import { LIFESTYLE_COLORS, lifestyleExportFilename, renderLifestyleHtml } from "@/lib/sales/export-lifestyle-html";
+import { renderWeeklyReportHtml } from "@/lib/sales/weekly-report-html";
 
 const eok = (n: number) => (n / 1e8).toFixed(1);            // 억 (1자리)
 const eokS = (n: number) => `${n >= 0 ? "+" : ""}${(n / 1e8).toFixed(1)}`;
@@ -56,7 +60,9 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [expanded, setExpanded] = useState<string | null>(null);
   // U3: 지점별 / 브랜드별 보기
-  const [view, setView] = useState<"store" | "brand">("store");
+  const [view, setView] = useState<"store" | "brand" | "matrix" | "movers">("store");
+  // V6: 코멘트 (당월만) — 편집 중인 대상 키
+  const [editing, setEditing] = useState<string | null>(null);
   const [bSortKey, setBSortKey] = useState<BrandSortKey>("salesCur");
   const [bDir, setBDir] = useState<"asc" | "desc">("desc");
 
@@ -109,6 +115,12 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   const { totals: t, decomposition: d } = report;
   const g = regroup(d);
   const h = headline(t);
+  const canComment = report.scope === "month";
+  const storeCols = 9 + (report.week ? 1 : 0) + (canComment ? 1 : 0);
+  const cmap = new Map((report.comments ?? []).map((c) => [commentKey(c.targetType, c.targetKey), c]));
+  const commentCtx: CommentCtx | undefined = canComment
+    ? { ym: report.curLabel, map: cmap, editing, setEditing }
+    : undefined;
   const unmatchedShare = t.salesCur > 0 ? Math.round((t.unmatchedCur / t.salesCur) * 1000) / 10 : 0;
 
   function toggle(k: SortKey) {
@@ -121,6 +133,16 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
     else { setBSortKey(k); setBDir(k === "brand" ? "asc" : "desc"); }
   }
   const bArrow = (k: BrandSortKey) => (bSortKey === k ? (bDir === "asc" ? " ▲" : " ▼") : "");
+
+  /** V5: 주간 보고서 — 새 탭에서 바로 읽고, 필요할 때만 그 안의 버튼으로 PDF 저장 */
+  function openWeeklyReport() {
+    const variant = exModern ? "모던하우스 제외" : "전체";
+    const html = renderWeeklyReportHtml({ report: report!, trend: trendView, variant, generatedAt: new Date().toISOString() });
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
+    const win = window.open(url, "_blank");
+    if (!win) { window.location.href = url; return; }   // 팝업 차단 시 현재 탭에서
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
 
   function download() {
     // U8: 내려받는 순간 생성(스냅샷 시각 정확) — 화면과 같은 보기(당월/누적 · 전체/모던하우스 제외)
@@ -148,12 +170,22 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
             {report.prevLabel} → {report.curLabel} · <span className="bg-yellow-300 px-1 text-[#0a0a0a]">{report.periodNote}</span> · 일평당매출 = 매출 ÷ (면적 × {report.dayNoun})
           </p>
         </div>
+        <div className="flex flex-wrap gap-2">
+        {scope === "month" && (
+          <button
+            onClick={openWeeklyReport}
+            className="border-[2px] border-[#0a0a0a] bg-[#0a0a0a] px-3 py-1.5 text-[12px] font-extrabold text-white shadow-[2px_2px_0_0_#facc15] transition-all hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none"
+          >
+            📄 주간 보고서
+          </button>
+        )}
         <button
           onClick={download}
           className="border-[2px] border-[#0a0a0a] bg-yellow-300 px-3 py-1.5 text-[12px] font-extrabold shadow-[2px_2px_0_0_#0a0a0a] transition-all hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none"
         >
           ⬇ HTML 내보내기
         </button>
+        </div>
       </div>
 
       {/* 반박 콜아웃 — 성장의 질 */}
@@ -198,16 +230,26 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
       <Waterfall g={g} />
 
       {/* U6: 월별 추이 */}
+      {scope === "month" && report.series && (
+        <WeeklyPanel r={report} ctx={commentCtx}
+          proj={computeProjection(report, daysInMonth(report.curLabel), monthSalesFromTrend(trendView, report.prevLabel))} />
+      )}
+
       {trendView && <TrendChart t={trendView} />}
 
       {/* U3: 보기 전환 */}
-      <div className="flex gap-1.5">
+      <div className="flex flex-wrap gap-1.5">
         <ScopeBtn active={view === "store"} onClick={() => setView("store")}>🏬 지점별 ({report.stores.length})</ScopeBtn>
         <ScopeBtn active={view === "brand"} onClick={() => setView("brand")}>🏷 브랜드별 ({report.brands.length})</ScopeBtn>
+        <ScopeBtn active={view === "matrix"} onClick={() => setView("matrix")}>🔲 브랜드×지점</ScopeBtn>
+        <ScopeBtn active={view === "movers"} onClick={() => setView("movers")}>📈 성장·하락 TOP</ScopeBtn>
       </div>
 
+      {view === "matrix" && <MatrixView r={report} />}
+      {view === "movers" && <MoversView r={report} />}
+
       {view === "brand" && (
-        <BrandTable rows={sortedBrands} toggle={bToggle} arrow={bArrow} />
+        <BrandTable rows={sortedBrands} toggle={bToggle} arrow={bArrow} week={report.week?.brands} ctx={commentCtx} />
       )}
 
       {/* U7: 지점표 필터·검색 */}
@@ -242,11 +284,13 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
                   {label}{arrow(k)}
                 </th>
               ))}
+              {report.week && <th className="px-2 py-2 text-right whitespace-nowrap" title="직전 업로드 대비 누적 전년비 변화">지난주 대비</th>}
+              {commentCtx && <th className="px-2 py-2 text-center">💬</th>}
             </tr>
           </thead>
           <tbody>
             {sortedStores.length === 0 && (
-              <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">조건에 맞는 지점이 없습니다</td></tr>
+              <tr><td colSpan={storeCols} className="px-3 py-8 text-center text-slate-400">조건에 맞는 지점이 없습니다</td></tr>
             )}
             {sortedStores.map((s) => {
               const canExpand = !!s.decomposition;
@@ -273,10 +317,20 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
                     <td className="px-2 py-1.5 text-right font-mono font-bold">{mil(s.salesCur)}</td>
                     <td className="px-2 py-1.5 text-right font-mono text-slate-500">{s.kind === "existing" ? mil(s.areaEffect) : "—"}</td>
                     <td className="px-2 py-1.5 text-right font-mono" style={{ color: s.kind !== "existing" ? "#94a3b8" : s.effEffect >= 0 ? "#0d9e6e" : "#e53e3e" }}>{s.kind === "existing" ? mil(s.effEffect) : "—"}</td>
+                    {report.week && <WeekCell d={report.week.stores[s.store]} />}
+                    {commentCtx && (
+                      <td className="px-2 py-1.5 text-center">
+                        <CommentButton has={cmap.has(commentKey("store", s.store))} open={editing === commentKey("store", s.store)}
+                          onClick={() => setEditing(editing === commentKey("store", s.store) ? null : commentKey("store", s.store))} />
+                      </td>
+                    )}
                   </tr>
+                  {commentCtx && (editing === commentKey("store", s.store) || cmap.has(commentKey("store", s.store))) && (
+                    <CommentRow ctx={commentCtx} type="store" k={s.store} cols={storeCols} />
+                  )}
                   {isOpen && s.decomposition && (
                     <tr className="bg-[#FAF7EC]">
-                      <td colSpan={9} className="px-3 py-2">
+                      <td colSpan={storeCols} className="px-3 py-2">
                         <DecompositionView decomp={s.decomposition} subLabel="브랜드" defaultOpen />
                       </td>
                     </tr>
@@ -297,11 +351,14 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   );
 }
 
-function BrandTable({ rows, toggle, arrow }: {
+function BrandTable({ rows, toggle, arrow, week, ctx }: {
   rows: LifestyleBrandLine[];
   toggle: (k: BrandSortKey) => void;
   arrow: (k: BrandSortKey) => string;
+  week?: Record<string, WeekDelta>;
+  ctx?: CommentCtx;
 }) {
+  const nCols = 9 + (week ? 1 : 0) + (ctx ? 1 : 0);
   const cols: [BrandSortKey, string, string][] = [
     ["brand", "브랜드", "text-left"], ["storesCur", "지점(전→당)", "text-right"],
     ["salesCur", "매출(백만)", "text-right"], ["salesGrowthPct", "전년비", "text-right"],
@@ -320,11 +377,14 @@ function BrandTable({ rows, toggle, arrow }: {
                 {label}{arrow(k)}
               </th>
             ))}
+            {week && <th className="px-2 py-2 text-right whitespace-nowrap" title="직전 업로드 대비 누적 전년비 변화">지난주 대비</th>}
+            {ctx && <th className="px-2 py-2 text-center">💬</th>}
           </tr>
         </thead>
         <tbody>
           {rows.map((b) => (
-            <tr key={b.brand} className={`border-b border-slate-100 ${b.salesCur <= 0 ? "opacity-55" : ""}`}>
+            <Fragment key={b.brand}>
+            <tr className={`border-b border-slate-100 ${b.salesCur <= 0 ? "opacity-55" : ""}`}>
               <td className="px-3 py-1.5 font-bold text-[#0a0a0a] whitespace-nowrap">{b.brand}</td>
               <td className="px-2 py-1.5 text-right font-mono text-slate-600">{b.storesPrev}→{b.storesCur}</td>
               <td className="px-2 py-1.5 text-right font-mono font-bold">{mil(b.salesCur)}</td>
@@ -338,7 +398,18 @@ function BrandTable({ rows, toggle, arrow }: {
               <td className="px-2 py-1.5 text-right font-mono font-bold" style={{ color: b.dppPrev ? tone(b.dppGrowthPct) : "#94a3b8" }}>
                 {b.dppPrev ? pctS(b.dppGrowthPct) : "—"}
               </td>
+              {week && <WeekCell d={week[b.brand]} />}
+              {ctx && (
+                <td className="px-2 py-1.5 text-center">
+                  <CommentButton has={ctx.map.has(commentKey("brand", b.brand))} open={ctx.editing === commentKey("brand", b.brand)}
+                    onClick={() => ctx.setEditing(ctx.editing === commentKey("brand", b.brand) ? null : commentKey("brand", b.brand))} />
+                </td>
+              )}
             </tr>
+            {ctx && (ctx.editing === commentKey("brand", b.brand) || ctx.map.has(commentKey("brand", b.brand))) && (
+              <CommentRow ctx={ctx} type="brand" k={b.brand} cols={nCols} />
+            )}
+            </Fragment>
           ))}
         </tbody>
       </table>
@@ -438,6 +509,135 @@ function TrendChart({ t }: { t: LifestyleTrend }) {
       <p className="mt-1.5 text-[10.5px] font-bold text-[#0a0a0a]/50">
         <span className="mr-1 inline-block h-2.5 w-2.5 border border-[#0a0a0a] bg-slate-300 align-[-1px]" />전년
         <span className="ml-3 mr-1 inline-block h-2.5 w-2.5 border border-[#0a0a0a] bg-[#0a0a0a] align-[-1px]" />당년 · 아래 숫자 = 일평당매출 전년비
+      </p>
+    </div>
+  );
+}
+
+/** 지난주(직전 업로드) 대비 누적 전년비 변화 %p — 개선 초록 / 악화 빨강 (V1) */
+function WeekCell({ d }: { d?: WeekDelta }) {
+  if (!d || (d.yoyBefore === 0 && d.yoyNow === 0) || (d.yoyBefore === -100 && d.yoyNow === -100)) return <td className="px-2 py-1.5 text-right font-mono text-slate-300">—</td>;
+  const v = d.yoyDeltaPp;
+  return (
+    <td className="px-2 py-1.5 text-right font-mono font-bold whitespace-nowrap"
+      style={{ color: v > 0 ? "#0d9e6e" : v < 0 ? "#e53e3e" : "#94a3b8" }}
+      title={`전년비 ${pctS(d.yoyBefore)} → ${pctS(d.yoyNow)} · 이번 주 매출 ${mil(d.weekCur)}백만(전년 같은 구간 ${mil(d.weekPrev)}백만)`}>
+      {v > 0 ? "▲" : v < 0 ? "▼" : ""}{Math.abs(v).toFixed(1)}%p
+    </td>
+  );
+}
+
+/** V1 주간 변화 — 직전 업로드(N일) → 이번(M일). 같은 달 업로드가 1번뿐이면 안내만. */
+function WeeklyPanel({ r, ctx, proj }: { r: LifestyleReport; ctx?: CommentCtx; proj: MonthProjection }) {
+  const w = r.week;
+  const series = r.series ?? [];
+  const summary = ctx?.map.get(commentKey("summary", ""));
+  return (
+    <div className="border-[2px] border-[#0a0a0a] bg-white p-4 shadow-[3px_3px_0_0_#0a0a0a]">
+      <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-[#0a0a0a]/65">주간 변화 — 같은 달 업로드 스냅샷 기준</p>
+      {ctx && (
+        <div className="mb-3 border-[2px] border-dashed border-[#0a0a0a]/30 bg-[#FAF7EC] px-3 py-2">
+          <p className="mb-1 text-[10.5px] font-extrabold text-[#0a0a0a]/60">이번 주 총평 (주간 보고서 첫 줄에 들어갑니다 · 비우면 자동 문장)</p>
+          <CommentEditor ym={ctx.ym} targetType="summary" targetKey="" existing={summary}
+            placeholder="예: 모던하우스 겨울 시즌 상품 입고 지연으로 1주차 부진, 2주차 회복 중" />
+        </div>
+      )}
+      {w ? (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <p className="text-[10.5px] font-bold text-[#0a0a0a]/55">이번 주 매출 ({w.beforeDays + 1}~{w.nowDays}일)</p>
+            <p className="font-mono text-[20px] font-extrabold tabular-nums">{eok(w.total.weekCur)}억</p>
+            <p className="text-[11px] font-bold text-[#0a0a0a]/55">
+              전년 같은 구간 {eok(w.total.weekPrev)}억{" "}
+              <span style={{ color: w.total.weekGrowthPct >= 0 ? "#0d9e6e" : "#e53e3e" }}>({pctS(w.total.weekGrowthPct)})</span>
+            </p>
+          </div>
+          <div>
+            <p className="text-[10.5px] font-bold text-[#0a0a0a]/55">누적 전년비 (1~{w.beforeDays}일 → 1~{w.nowDays}일)</p>
+            <p className="font-mono text-[20px] font-extrabold tabular-nums">{pctS(w.total.yoyBefore)} → {pctS(w.total.yoyNow)}</p>
+            <p className="text-[11px] font-bold" style={{ color: w.total.yoyDeltaPp >= 0 ? "#0d9e6e" : "#e53e3e" }}>
+              {w.total.yoyDeltaPp >= 0 ? "개선" : "악화"} {Math.abs(w.total.yoyDeltaPp).toFixed(1)}%p
+            </p>
+          </div>
+          <div>
+            <p className="text-[10.5px] font-bold text-[#0a0a0a]/55">일평당매출 (누적)</p>
+            <p className="font-mono text-[20px] font-extrabold tabular-nums">{won(w.dppBefore)} → {won(w.dppNow)}</p>
+            <p className="text-[11px] font-bold text-[#0a0a0a]/55">원/평·일</p>
+          </div>
+        </div>
+      ) : (
+        <p className="text-[12px] font-bold text-[#0a0a0a]/55">이번 달 업로드가 한 번뿐입니다. 다음 주에 업로드하면 지난주 대비가 표시됩니다.</p>
+      )}
+      {proj.days < proj.monthDays && <ProjectionRow p={proj} />}
+      {series.length > 1 && (
+        <table className="mt-3 w-full text-[11.5px]">
+          <thead className="bg-[#F1ECDB] text-[#0a0a0a]">
+            <tr>
+              <th className="px-2 py-1 text-left">누적 구간</th>
+              <th className="px-2 py-1 text-right">매출</th><th className="px-2 py-1 text-right">전년</th><th className="px-2 py-1 text-right">전년비</th>
+              <th className="px-2 py-1 text-right">일평당</th><th className="px-2 py-1 text-right">일평당 전년비</th>
+            </tr>
+          </thead>
+          <tbody>
+            {series.map((p) => (
+              <tr key={p.days} className="border-t border-slate-100">
+                <td className="px-2 py-1 font-bold">1~{p.days}일</td>
+                <td className="px-2 py-1 text-right font-mono">{eok(p.salesCur)}억</td>
+                <td className="px-2 py-1 text-right font-mono text-slate-500">{eok(p.salesPrev)}억</td>
+                <td className="px-2 py-1 text-right font-mono font-bold" style={{ color: p.growthPct >= 0 ? "#0d9e6e" : "#e53e3e" }}>{pctS(p.growthPct)}</td>
+                <td className="px-2 py-1 text-right font-mono">{won(p.dppCur)}</td>
+                <td className="px-2 py-1 text-right font-mono" style={{ color: p.dppGrowthPct >= 0 ? "#0d9e6e" : "#e53e3e" }}>{pctS(p.dppGrowthPct)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+/** 코멘트 편집 상태 공유 (V6) */
+interface CommentCtx {
+  ym: string;
+  map: Map<string, ReportComment>;
+  editing: string | null;
+  setEditing: (k: string | null) => void;
+}
+
+/** 표 아래 한 줄: 편집 중이면 편집기, 아니면 저장된 코멘트 표시 */
+function CommentRow({ ctx, type, k, cols }: { ctx: CommentCtx; type: "brand" | "store"; k: string; cols: number }) {
+  const key = commentKey(type, k);
+  const existing = ctx.map.get(key);
+  const open = ctx.editing === key;
+  return (
+    <tr className="bg-[#FFFBEA]">
+      <td colSpan={cols} className="px-3 py-1.5">
+        {open
+          ? <CommentEditor ym={ctx.ym} targetType={type} targetKey={k} existing={existing} onClose={() => ctx.setEditing(null)} />
+          : <p className="text-[11.5px] font-bold text-[#0a0a0a]/75">💬 {existing?.body}</p>}
+      </td>
+    </tr>
+  );
+}
+
+/** V7 월말 예상 — 단순 추정과 전년 패턴 보정, 전년 같은 달 실적 대비 */
+function ProjectionRow({ p }: { p: MonthProjection }) {
+  return (
+    <div className="mt-3 border-t-[2px] border-dashed border-[#0a0a0a]/20 pt-2.5">
+      <p className="mb-1 text-[10.5px] font-extrabold text-[#0a0a0a]/60">
+        월말 예상 ({p.days}일 경과 / {p.monthDays}일) — 참고용 추정
+      </p>
+      <div className="flex flex-wrap gap-x-6 gap-y-1 text-[12px] font-bold">
+        <span>전년 패턴 보정 <b className="font-mono text-[15px]">{p.pattern != null ? `${(p.pattern / 1e8).toFixed(1)}억` : "—"}</b>
+          {p.patternYoy != null && <span className="ml-1 font-mono" style={{ color: p.patternYoy >= 0 ? "#0d9e6e" : "#e53e3e" }}>({p.patternYoy >= 0 ? "+" : ""}{p.patternYoy}%)</span>}
+        </span>
+        <span className="text-[#0a0a0a]/60">단순 일평균 <b className="font-mono">{(p.simple / 1e8).toFixed(1)}억</b>
+          {p.simpleYoy != null && <span className="ml-1 font-mono">({p.simpleYoy >= 0 ? "+" : ""}{p.simpleYoy}%)</span>}
+        </span>
+        <span className="text-[#0a0a0a]/60">전년 같은 달 실적 <b className="font-mono">{p.prevFull != null ? `${(p.prevFull / 1e8).toFixed(1)}억` : "월별 이력 없음"}</b></span>
+      </div>
+      <p className="mt-1 text-[10px] font-medium text-[#0a0a0a]/45">
+        전년 패턴 보정 = 누적 매출 × (전년 같은 달 월 전체 ÷ 전년 같은 구간). 월말·주말 쏠림을 반영하지만 올해 프로모션·휴점 등은 반영하지 못합니다.
       </p>
     </div>
   );

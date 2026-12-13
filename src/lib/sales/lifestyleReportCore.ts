@@ -65,6 +65,14 @@ export interface LifestyleBrandLine {
   dppCur: number; dppPrev: number; dppGrowthPct: number;
 }
 
+/** 브랜드×지점 칸 (V3 매트릭스) */
+export interface LifestyleCell {
+  brand: string; store: string; kind: StoreKind;
+  salesCur: number; salesPrev: number; salesGrowthPct: number;
+  dppCur: number; dppPrev: number; dppGrowthPct: number;
+  areaCur: number; areaPrev: number;
+}
+
 export interface LifestyleReport {
   scope: LifestyleScope;
   curLabel: string; prevLabel: string; days: number; dayNoun: string;
@@ -89,6 +97,42 @@ export interface LifestyleReport {
   };
   stores: LifestyleStoreLine[];
   brands: LifestyleBrandLine[];
+  /** 브랜드×지점 칸 (V3) */
+  cells: LifestyleCell[];
+  /** 당월 주간 비교 (V1) — 같은 달의 직전 스냅샷 대비. 스냅샷이 없으면 null/undefined. */
+  week?: WeekCompare | null;
+  /** 당월 주차별 누적 추이 (V1) — 업로드된 스냅샷마다 1점, 일수 오름차순 */
+  series?: SnapshotPoint[];
+  /** 담당자 코멘트 (V6) — 당월 기준월 단위 */
+  comments?: ReportComment[];
+}
+
+export type CommentTarget = "summary" | "brand" | "store";
+export interface ReportComment {
+  targetType: CommentTarget; targetKey: string; body: string;
+  authorName: string | null; updatedAt: string;
+}
+export const commentKey = (t: CommentTarget, k: string) => `${t}|${k}`;
+
+// ── 주간 스냅샷 비교 (V1) ─────────────────────────────────────────────────
+export interface SnapshotPoint {
+  days: number;
+  salesCur: number; salesPrev: number; growthPct: number;
+  dppCur: number; dppPrev: number; dppGrowthPct: number;
+}
+/** 직전 스냅샷 대비 한 단위(브랜드·지점)의 변화 */
+export interface WeekDelta {
+  /** 이번 주 증분 매출(누적 차이) — 당년 / 전년 같은 구간 */
+  weekCur: number; weekPrev: number; weekGrowthPct: number;
+  /** 누적 전년비: 지난 스냅샷 → 이번 */
+  yoyBefore: number; yoyNow: number; yoyDeltaPp: number;
+}
+export interface WeekCompare {
+  beforeDays: number; nowDays: number;
+  total: WeekDelta;
+  dppBefore: number; dppNow: number;
+  brands: Record<string, WeekDelta>;
+  stores: Record<string, WeekDelta>;
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -203,10 +247,18 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
 
   // 브랜드별 (U3): 지점×브랜드 leaf 마다 같은 규칙으로 분류·분해 후 브랜드로 합산.
   const brandAgg = new Map<string, { e: Agg; storesCur: number; storesPrev: number; newExpand: number; existing: number; closed: number }>();
-  for (const bm of byStoreBrand.values()) {
+  const cells: LifestyleCell[] = [];
+  for (const [store, bm] of byStoreBrand) {
     for (const [brand, le] of bm) {
       const c = classifyAndSplit(le);
       if (!c.kind) continue;
+      const cd1 = dppOf(le.m1, le.a1, dc), cd0 = dppOf(le.m0, le.a0, dp);
+      cells.push({
+        brand, store, kind: c.kind,
+        salesCur: le.s1, salesPrev: le.s0, salesGrowthPct: pct1(le.s1 - le.s0, le.s0),
+        dppCur: Math.round(cd1), dppPrev: Math.round(cd0), dppGrowthPct: pct1(cd1 - cd0, cd0),
+        areaCur: round1(le.a1), areaPrev: round1(le.a0),
+      });
       const b = brandAgg.get(brand) ?? { e: emptyAgg(), storesCur: 0, storesPrev: 0, newExpand: 0, existing: 0, closed: 0 };
       b.e.s1 += le.s1; b.e.s0 += le.s0; b.e.m1 += le.m1; b.e.m0 += le.m0; b.e.a1 += le.a1; b.e.a0 += le.a0;
       if (le.s1 > 0) b.storesCur++;
@@ -260,6 +312,7 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     },
     stores,
     brands,
+    cells,
   };
 }
 
@@ -305,4 +358,122 @@ export function computeLifestyleTrend(
     });
   }
   return { year, prevYear, months };
+}
+
+// ── 주간 비교 계산 (V1) ──────────────────────────────────────────────────
+function delta(nowCur: number, nowPrev: number, befCur: number, befPrev: number): WeekDelta {
+  const weekCur = nowCur - befCur, weekPrev = nowPrev - befPrev;
+  const yoyNow = pct1(nowCur - nowPrev, nowPrev), yoyBefore = pct1(befCur - befPrev, befPrev);
+  return {
+    weekCur, weekPrev, weekGrowthPct: pct1(weekCur - weekPrev, weekPrev),
+    yoyBefore, yoyNow, yoyDeltaPp: round1(yoyNow - yoyBefore),
+  };
+}
+
+/** 같은 달 두 스냅샷(이전 N일 → 이번 M일) 비교. 두 리포트는 같은 보기(전체/제외)여야 한다. */
+export function compareSnapshots(now: LifestyleReport, before: LifestyleReport, nowDays: number, beforeDays: number): WeekCompare {
+  const brands: Record<string, WeekDelta> = {};
+  const bBefore = new Map(before.brands.map((b) => [b.brand, b]));
+  for (const b of now.brands) {
+    const o = bBefore.get(b.brand);
+    brands[b.brand] = delta(b.salesCur, b.salesPrev, o?.salesCur ?? 0, o?.salesPrev ?? 0);
+  }
+  const stores: Record<string, WeekDelta> = {};
+  const sBefore = new Map(before.stores.map((x) => [x.store, x]));
+  for (const x of now.stores) {
+    const o = sBefore.get(x.store);
+    stores[x.store] = delta(x.salesCur, x.salesPrev, o?.salesCur ?? 0, o?.salesPrev ?? 0);
+  }
+  return {
+    beforeDays, nowDays,
+    total: delta(now.totals.salesCur, now.totals.salesPrev, before.totals.salesCur, before.totals.salesPrev),
+    dppBefore: before.totals.dppCur, dppNow: now.totals.dppCur,
+    brands, stores,
+  };
+}
+
+export function snapshotPoint(r: LifestyleReport, days: number): SnapshotPoint {
+  const t = r.totals;
+  return { days, salesCur: t.salesCur, salesPrev: t.salesPrev, growthPct: t.salesGrowthPct, dppCur: t.dppCur, dppPrev: t.dppPrev, dppGrowthPct: t.dppGrowthPct };
+}
+
+// ── 성장·하락 TOP (V4) ───────────────────────────────────────────────────
+export type MoverLevel = "brand" | "store" | "cell";
+export interface Mover {
+  key: string; label: string;
+  salesCur: number; salesPrev: number; delta: number; growthPct: number;
+  dppCur: number; dppPrev: number; dppGrowthPct: number | null;
+  tag: "신규" | "퇴점" | null;
+  /** 직전 스냅샷 대비 누적 전년비 변화 %p (V1, 브랜드·지점만) */
+  weekDeltaPp: number | null;
+}
+export interface Movers { up: Mover[]; down: Mover[]; dppDown: Mover[]; weekWorse: Mover[] }
+
+/**
+ * 증감액 상·하위, 일평당 하락, 지난주 대비 악화 TOP n.
+ * 작은 규모의 큰 %가 상위를 덮지 않도록 일평당·주간 악화는 전년 매출이 전체의 일정 비중 이상인 것만.
+ */
+export function topMovers(r: LifestyleReport, level: MoverLevel, n = 10): Movers {
+  const minShare = level === "cell" ? 0.001 : 0.005;
+  const floor = r.totals.salesPrev * minShare;
+  const week = level === "brand" ? r.week?.brands : level === "store" ? r.week?.stores : undefined;
+  const items: Mover[] = (level === "brand"
+    ? r.brands.map((b) => ({ key: b.brand, label: b.brand, s1: b.salesCur, s0: b.salesPrev, d1: b.dppCur, d0: b.dppPrev, dg: b.dppGrowthPct }))
+    : level === "store"
+      ? r.stores.map((x) => ({ key: x.store, label: x.store, s1: x.salesCur, s0: x.salesPrev, d1: x.dppCur, d0: x.dppPrev, dg: x.dppGrowthPct }))
+      : r.cells.map((c) => ({ key: `${c.brand}|${c.store}`, label: `${c.brand} · ${c.store}`, s1: c.salesCur, s0: c.salesPrev, d1: c.dppCur, d0: c.dppPrev, dg: c.dppGrowthPct }))
+  ).map((x) => ({
+    key: x.key, label: x.label,
+    salesCur: x.s1, salesPrev: x.s0, delta: x.s1 - x.s0, growthPct: pct1(x.s1 - x.s0, x.s0),
+    dppCur: x.d1, dppPrev: x.d0, dppGrowthPct: x.d0 > 0 && x.d1 > 0 ? x.dg : null,
+    tag: x.s0 <= 0 ? "신규" as const : x.s1 <= 0 ? "퇴점" as const : null,
+    weekDeltaPp: week?.[x.key] ? week[x.key].yoyDeltaPp : null,
+  }));
+  return {
+    up: items.filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, n),
+    down: items.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, n),
+    dppDown: items.filter((m) => m.dppGrowthPct != null && m.dppGrowthPct < 0 && m.salesPrev >= floor)
+      .sort((a, b) => (a.dppGrowthPct as number) - (b.dppGrowthPct as number)).slice(0, n),
+    weekWorse: items.filter((m) => m.weekDeltaPp != null && m.weekDeltaPp < 0 && m.salesPrev >= floor)
+      .sort((a, b) => (a.weekDeltaPp as number) - (b.weekDeltaPp as number)).slice(0, n),
+  };
+}
+
+// ── 월말 예상 (V7) ───────────────────────────────────────────────────────
+export interface MonthProjection {
+  days: number; monthDays: number;
+  /** 단순: 누적 매출 ÷ 경과일 × 말일 */
+  simple: number;
+  /** 전년 패턴 보정: 누적 매출 × (전년 같은 달 월 전체 ÷ 전년 같은 구간). 전년 월 실적이 없으면 null */
+  pattern: number | null;
+  /** 전년 같은 달 월 전체 실적 (월별 이력) */
+  prevFull: number | null;
+  simpleYoy: number | null; patternYoy: number | null;
+}
+
+/**
+ * 월 중간 스냅샷으로 월말 매출 추정. 전년 같은 달의 "같은 구간 → 월 전체" 비율을 쓰면
+ * 월말 쏠림(주말·연말 시즌)이 반영된다. 월 전체(일수 = 말일)면 추정 없이 그대로.
+ */
+export function computeProjection(r: LifestyleReport, monthDays: number, prevFull: number | null): MonthProjection {
+  const days = r.days, cur = r.totals.salesCur, prevWindow = r.totals.salesPrev;
+  const full = days >= monthDays;
+  const simple = full ? cur : Math.round((cur / Math.max(1, days)) * monthDays);
+  const pattern = full ? cur : prevFull != null && prevFull > 0 && prevWindow > 0 ? Math.round(cur * (prevFull / prevWindow)) : null;
+  return {
+    days, monthDays, simple, pattern, prevFull,
+    simpleYoy: prevFull ? pct1(simple - prevFull, prevFull) : null,
+    patternYoy: prevFull && pattern != null ? pct1(pattern - prevFull, prevFull) : null,
+  };
+}
+
+/** 월별 추이에서 특정 'YYYY-MM' 의 월 매출 찾기 (당년·전년 어느 쪽이든) */
+export function monthSalesFromTrend(t: LifestyleTrend | null, ym: string): number | null {
+  if (!t) return null;
+  const y = ym.slice(0, 4), m = Number(ym.slice(5, 7));
+  const row = t.months.find((x) => x.m === m);
+  if (!row) return null;
+  if (y === t.year) return row.s1;
+  if (y === t.prevYear) return row.s0;
+  return null;
 }

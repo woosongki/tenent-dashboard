@@ -2,7 +2,7 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
 import { cumDays as cumDaysOf, daysInMonth, prevYearYm } from "./periods";
-import { computeLifestyleReport, computeLifestyleTrend, isModernHouse, type LifestyleTrend, type TrendRow, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
+import { compareSnapshots, computeLifestyleReport, computeLifestyleTrend, isModernHouse, snapshotPoint, type LifestyleTrend, type ReportComment, type TrendRow, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
 
 // 라이프스타일 부문 실적 리포트 — "면적 늘어서 오른 것 아니냐" 도전에 답하기 위한 성장 분해.
 //
@@ -87,7 +87,76 @@ export interface LifestyleReportPair { all: LifestyleReport; exModern: Lifestyle
 export async function getLifestyleReport(scope: LifestyleScope): Promise<LifestyleReportPair | null> {
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
-  return { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
+  const pair = { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
+  if (scope === "month") {
+    await attachWeekly(L, pair);
+    const comments = await loadComments(L.cur);
+    pair.all.comments = comments;
+    pair.exModern.comments = comments;
+  }
+  return pair;
+}
+
+/** 담당자 코멘트(V6) — 테이블이 없으면(SQL 미적용) 빈 목록. */
+async function loadComments(ym: string): Promise<ReportComment[]> {
+  const { data, error } = await createServiceClient().from("sales_report_comments")
+    .select("target_type, target_key, body, author_name, updated_at")
+    .eq("scope", "lifestyle").eq("ym", ym);
+  if (error) {
+    console.error("[lifestyleReport] 코멘트 로드 건너뜀:", error.message);
+    return [];
+  }
+  return (data ?? []).map((r) => ({
+    targetType: r.target_type as ReportComment["targetType"], targetKey: String(r.target_key ?? ""),
+    body: String(r.body), authorName: (r.author_name as string | null) ?? null, updatedAt: String(r.updated_at),
+  }));
+}
+
+/**
+ * 당월 주간 비교(V1): 같은 기준월 스냅샷(sales_offline_month_snap)으로
+ *   · series — 업로드된 N일 누적 시점마다 매출·전년비·일평당
+ *   · week   — 직전 스냅샷(현재보다 일수가 작은 것 중 최대) 대비 변화
+ * 스냅샷 테이블이 없거나(SQL 미적용) 비어 있으면 조용히 건너뛴다.
+ */
+async function attachWeekly(L: Loaded, pair: LifestyleReportPair): Promise<void> {
+  const byDays = new Map<number, NRow[]>();
+  try {
+    const sb = createServiceClient();
+    let from = 0; const PAGE = 1000;
+    for (;;) {
+      const { data, error } = await sb.from("sales_offline_month_snap")
+        .select("snap_days, ym, brand, store, sales, area_raw")
+        .eq("snap_ym", L.cur).eq("division", LIFESTYLE_DIVISION)
+        .order("id", { ascending: true }).range(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      const batch = (data ?? []) as { snap_days: number; ym: string; brand: string; store: string; sales: number; area_raw: number | string }[];
+      for (const r of batch) {
+        if (isOthersBrand(r.brand)) continue;
+        const d = Number(r.snap_days);
+        const arr = byDays.get(d) ?? [];
+        arr.push({ brand: r.brand, store: r.store, sales: Number(r.sales) || 0, area: Number(r.area_raw) || 0, p: r.ym });
+        byDays.set(d, arr);
+      }
+      if (batch.length < PAGE) break;
+      from += PAGE;
+    }
+  } catch (e) {
+    console.error("[lifestyleReport] 주간 스냅샷 로드 건너뜀:", e instanceof Error ? e.message : e);
+    return;
+  }
+  const nowDays = L.daysCur;
+  for (const [key, exclude] of [["all", undefined], ["exModern", isModernHouse]] as const) {
+    const now = pair[key];
+    const reportFor = (days: number, rows: NRow[]) =>
+      computeLifestyleReport({ ...L, rows, daysCur: days, daysPrev: days, days }, exclude);
+    const points = [...byDays.entries()]
+      .filter(([d]) => d !== nowDays)                 // 현재 시점은 실제 테이블 값으로
+      .map(([d, rows]) => ({ d, r: reportFor(d, rows) }));
+    now.series = [...points.map(({ d, r }) => snapshotPoint(r, d)), snapshotPoint(now, nowDays)]
+      .sort((a, b) => a.days - b.days);
+    const before = points.filter(({ d }) => d < nowDays).sort((a, b) => b.d - a.d)[0];
+    now.week = before ? compareSnapshots(now, before.r, nowDays, before.d) : null;
+  }
 }
 
 /** 월별 추이 (U6) — 월별 이력 테이블의 최신 연도 vs 전년. 전체/모던하우스 제외. 이력 없으면 null. */

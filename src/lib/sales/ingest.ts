@@ -28,6 +28,9 @@ export interface OnlineRow {
   sales: number;
 }
 
+/** 소수 둘째 자리 반올림 — 면적(area_raw numeric, V8) */
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 function toGrid(ws: XLSX.WorkSheet): Grid {
   return XLSX.utils.sheet_to_json<Cell[]>(ws, { header: 1, defval: null });
 }
@@ -130,11 +133,12 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, { areaRaw: num
     if (!store || !bname || !bcode || bcode === "결과") continue;
     // ERP 잡행 차단: "지정되지 않음"·"#"(소계/미분류)
     if (bname === "지정되지 않음" || bcode === "#") continue;
-    // area_raw/store_cnt은 DB bigint 컬럼이므로 소수값이 들어가지 않도록 반올림.
+    // 면적은 소수 둘째 자리까지 보존(V8, area_raw numeric — 예전 bigint 시절엔 929.5평→930평 반올림).
+    // store_cnt 은 정수 컬럼이라 반올림.
     const key = `${normalizeStore(String(store))}|${cat}|${normalizeBrand(String(bname))}`;
     const prev = map.get(key);
     // 동일 (store|cat|brand) 중복 시 합산 — ERP가 fit 세분 등으로 여러 행에 나눠 내리는 케이스.
-    const areaRaw = Math.round(Number(r[7] || 0)) + (prev?.areaRaw ?? 0);
+    const areaRaw = round2(Number(r[7] || 0) + (prev?.areaRaw ?? 0));
     const cnt = Math.round(Number(r[10] || 0)) + (prev?.cnt ?? 0);
     map.set(key, { areaRaw, cnt });
   }
@@ -446,7 +450,7 @@ export function buildOfflineMonthlyHistRows(buf: ArrayBuffer): OfflineMonthlyHis
       division: r.division, cat: r.cat, brand: r.brand, store: r.store,
       year: r.ym.slice(0, 4), ym: r.ym,
       sales: Math.round(sales), gp: Math.round(gp),
-      area_raw: Math.round((a?.area ?? 0) * days),
+      area_raw: round2((a?.area ?? 0) * days),
       store_cnt: Math.round(a?.store_cnt ?? 0),
     });
   }
