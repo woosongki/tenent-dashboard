@@ -1,6 +1,7 @@
 import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
+import { cumDays, daysInMonth } from "./periods";
 import type { SalesStoreMeta, AggRow, GroupSummary, Grade } from "./types";
 
 // ── 기간 유틸 ──
@@ -23,11 +24,6 @@ export function ymRange(start: string, end: string): string[] {
 const DAYS_PER_MONTH = 30;
 
 /** 'YYYY-MM' 의 실제 말일 (28~31). Feb 윤년 처리 포함. */
-function daysInMonth(ym: string): number {
-  const [y, m] = ym.split("-").map(Number);
-  if (!y || !m) return DAYS_PER_MONTH;
-  return new Date(y, m, 0).getDate();   // 다음달 0일 = 이번달 말일
-}
 interface MonthlyAgg { sales: number; gp: number; }
 
 // 키: division|cat|brand|store
@@ -637,15 +633,8 @@ function buildOff(
 }
 
 /** 누적 평당 환산 일수 — 해당 연도 1/1 ~ 최신월(ym "YYYYMM") 말일까지 경과일수 */
-export function cumDays(year: string, monthYm: string | null): number {
-  const y = Number(year);
-  if (!monthYm || Number.isNaN(y)) return 181;
-  const m = Number(monthYm.replace(/[^0-9]/g, "").slice(4, 6));
-  if (!m) return 181;
-  const end = new Date(y, m, 0);            // m월 말일 (다음달 0일)
-  const start = new Date(y, 0, 1);          // 1/1
-  return Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
-}
+// cumDays 는 lib/sales/periods.ts 로 이동(C3) — 기존 import 경로 유지를 위해 재수출.
+export { cumDays };
 
 /** 오프라인 누적 (5번) — 평당 일수는 최신월 기준 자동(미지정 시 181) */
 async function getOfflineCumImpl(year: string, prevYear: string, divisions: string[] | null = null, days = 181) {

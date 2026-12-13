@@ -91,7 +91,7 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
         <div>
           <h3 className="text-[15px] font-extrabold text-[#0a0a0a]">라이프스타일 부문 실적 리포트 · {scope === "month" ? "당월" : "누적"}</h3>
           <p className="text-[11px] font-bold text-[#0a0a0a]/55">
-            {report.prevLabel} → {report.curLabel} · {report.days}{report.dayNoun} 기준 · 일평당매출 = 매출 ÷ (면적 × {report.dayNoun})
+            {report.prevLabel} → {report.curLabel} · <span className="bg-yellow-300 px-1 text-[#0a0a0a]">{report.periodNote}</span> · 일평당매출 = 매출 ÷ (면적 × {report.dayNoun})
           </p>
         </div>
         <button
@@ -295,7 +295,7 @@ td{padding:5px 8px;border-bottom:1px solid #eee;font-variant-numeric:tabular-num
 @media print{body{background:#fff}}
 </style></head><body><div class="wrap">
 <h1>라이프스타일 부문 실적 리포트 · ${r.scope === "month" ? "당월" : "누적"}</h1>
-<p class="sub">${esc(r.prevLabel)} → ${esc(r.curLabel)} · ${r.days}${esc(r.dayNoun)} 기준 · 일평당매출 = 매출 ÷ (면적 × ${esc(r.dayNoun)})</p>
+<p class="sub">${esc(r.prevLabel)} → ${esc(r.curLabel)} · ${esc(r.periodNote)} · 일평당매출 = 매출 ÷ (면적 × ${esc(r.dayNoun)})</p>
 <div class="callout"><div class="h">성장의 질 — 신규출점(평수증가) vs 기존점 매출</div>
 <p>매출 <b>${eokS(t.salesDelta)}억</b>(${pctS(t.salesGrowthPct)}) 증가 중 — 신규출점(평수증가 포함) <b>${eokS(g.newExpand)}억</b> · <span class="hl">기존점 매출 ${eokS(g.existingSales)}억</span>${g.closed ? ` · 퇴점 ${eokS(g.closed)}억` : ""}.</p>
 <p>기존점(${d.existingCount}곳) 동일면적 매출 <b>${pctS(d.existingDppGrowthPct)}</b> 성장 — 면적 확대와 무관한 순수 매출 성장.${g.existingSales > 0 && t.salesDelta > 0 ? ` 전체 증가의 ${Math.round((g.existingSales / t.salesDelta) * 100)}%가 기존점 매출 기여.` : ""}</p></div>

@@ -11,6 +11,7 @@
 //   9.온라인(당월) → buildOnlineRows("month") → sales_online_monthly(label=ym)
 
 import * as XLSX from "xlsx";
+import { daysInMonth, rangeDays } from "./periods";
 
 type Cell = string | number | boolean | null | undefined;
 type Grid = Cell[][];
@@ -42,6 +43,50 @@ function divisionOf(code: string): string {
 function findHeader(rows: Grid, first: string): number {
   for (let i = 0; i < 8; i++) if (rows[i] && rows[i][0] === first) return i;
   return -1;
+}
+
+/**
+ * ERP 시트의 "첫 번째 표" 끝 행(exclusive) — D1.
+ * ERP에서 복사한 시트 아래에 다른 조회의 표가 덧붙는 경우가 있다(2026-12 실사례: 당월 6일치 아래에
+ * 다른 기간 표가 붙어, 같은 브랜드×지점이 두 번 합산 → 모던하우스 매출 4.2배).
+ * 최상위 키(0열: 구매그룹/플랜트)의 '결과' 소계(2열)가 한 번 나온 뒤 같은 키의 '결과'가
+ * 다시 나오면 그 행이 두 번째 표의 시작이다.
+ */
+function firstBlockEnd(rows: Grid, h: number): number {
+  const seen = new Set<string>();
+  for (let i = h + 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || r[2] !== "결과" || r[0] == null || r[0] === "") continue;
+    const k = String(r[0]);
+    if (seen.has(k)) return i;
+    seen.add(k);
+  }
+  return rows.length;
+}
+
+/**
+ * 매출비교 시트 검증 — 첫 표의 그룹 소계 합이 시트 맨 위 '전체 결과'와 같아야 한다.
+ * 다르면 표 구조가 예상과 다르다는 뜻이라 조용히 틀린 숫자를 넣는 대신 업로드를 막는다.
+ * '전체 결과' 행이 없는 포맷이면 검증을 건너뛴다.
+ */
+function assertMainTotals(rows: Grid, h: number, end: number, sheetName: string): void {
+  const totalRow = rows.slice(0, end).find((r) => r && r[0] === "전체 결과");
+  if (!totalRow) return;
+  for (const [col, label] of [[6, "당기"], [7, "전기"]] as const) {
+    const expected = Number(totalRow[col] || 0);
+    let got = 0;
+    for (let i = h + 1; i < end; i++) {
+      const r = rows[i];
+      if (r && r[2] === "결과" && r[0] !== "전체 결과") got += Number(r[col] || 0);
+    }
+    const tol = Math.max(1000, Math.abs(expected) * 0.001);
+    if (Math.abs(got - expected) > tol) {
+      throw new Error(
+        `‘${sheetName}’ 시트 ${label} 합계가 맞지 않습니다: 시트의 ‘전체 결과’ ${Math.round(expected).toLocaleString("ko-KR")}원 ` +
+        `vs 그룹 소계 합 ${Math.round(got).toLocaleString("ko-KR")}원. 다른 조회 결과가 섞였는지 확인하세요.`,
+      );
+    }
+  }
 }
 
 // ERP 시트 간 표기 불일치 정규화. 매출비교/평당 시트의 지점/브랜드명이 어긋나
@@ -78,7 +123,8 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, { areaRaw: num
   if (!ws) return map;
   const rows = toGrid(ws);
   const h = findHeader(rows, "플랜트");
-  for (let i = h + 1; i < rows.length; i++) {
+  const end = firstBlockEnd(rows, h);   // 아래에 덧붙은 다른 조회 표 무시 (D1)
+  for (let i = h + 1; i < end; i++) {
     const r = rows[i]; if (!r) continue;
     const store = r[1], cat = r[3], bcode = r[4], bname = r[5];
     if (!store || !bname || !bcode || bcode === "결과") continue;
@@ -116,11 +162,13 @@ function pyeongByStoreBrand(pyeong: Map<string, { areaRaw: number; cnt: number }
 
 // 매출비교(브랜드) 시트 → leaf 행 (지점 단위 당기/전기 매출·이익)
 interface MainRow { division: string; cat: string; brand: string; store: string; sCur: number; sPrev: number; gCur: number; gPrev: number; }
-function parseMain(ws: XLSX.WorkSheet): MainRow[] {
+function parseMain(ws: XLSX.WorkSheet, sheetName: string): MainRow[] {
   const rows = toGrid(ws);
   const h = findHeader(rows, "구매그룹(Now:손익센터)");
+  const end = firstBlockEnd(rows, h);   // 아래에 덧붙은 다른 조회 표 무시 (D1)
+  assertMainTotals(rows, h, end, sheetName);
   const out: MainRow[] = [];
-  for (let i = h + 1; i < rows.length; i++) {
+  for (let i = h + 1; i < end; i++) {
     const r = rows[i]; if (!r) continue;
     const gcode = r[0], cat = r[1], bname = r[3], scode = r[4], sname = r[5];
     if (!sname || !scode || scode === "결과" || !String(scode).includes("/") || !bname) continue;
@@ -144,10 +192,32 @@ function findMainSheet(wb: XLSX.WorkBook): string | undefined {
 }
 
 /**
- * "N일누적" 파싱 — 시트명 / 시트 상단 8행 셀 텍스트 순서로 탐색.
- * 당월 파일에 사용자가 "6일누적" 같이 적어두면 그 값을 반환. 없으면 null → 캘린더 말일 fallback.
+ * 당월 파일의 누적 일수 — 우선순위:
+ *   1) "N일누적" 표기(시트명 → 시트 상단 8행 셀)
+ *   2) 매출비교 시트 상단의 조회기간 "YYYY-MM-DD - YYYY-MM-DD" → 양끝 포함 일수 (D2)
+ *   3) 없으면 null → 조회 시 캘린더 말일 fallback
+ * 2)가 없던 시절엔 표기를 빠뜨린 월 중간 파일(예: 12/1~12/6)이 31일로 나뉘어 일평당매출이 ~5배 낮게 나왔다.
  */
 function parseCumDays(wb: XLSX.WorkBook): number | null {
+  return parseCumDaysMarker(wb) ?? parseQueryRangeDays(wb);
+}
+
+function parseQueryRangeDays(wb: XLSX.WorkBook): number | null {
+  const name = findMainSheet(wb);
+  const ws = name ? wb.Sheets[name] : undefined;
+  if (!ws) return null;
+  const rows = toGrid(ws);
+  for (let i = 0; i < Math.min(rows.length, 5); i++) {
+    for (const v of rows[i] ?? []) {
+      if (typeof v !== "string") continue;
+      const d = rangeDays(v);
+      if (d) return d;   // 첫 번째 기간 = 조회1(당기)
+    }
+  }
+  return null;
+}
+
+function parseCumDaysMarker(wb: XLSX.WorkBook): number | null {
   const RE = /(\d+)\s*일\s*누적/;
   for (const name of wb.SheetNames) {
     const m = name.match(RE);
@@ -178,7 +248,7 @@ export function buildOfflineRows(buf: ArrayBuffer, periodCur: string, periodPrev
   if (!mainSheet) throw new Error("‘매출비교(브랜드)’ 시트를 찾지 못했습니다. 올바른 오프라인 파일인지 확인하세요.");
   const yyCur = periodCur.slice(2, 4);
   const yyPrev = String(Number(yyCur) - 1).padStart(2, "0");
-  const main = parseMain(wb.Sheets[mainSheet]);
+  const main = parseMain(wb.Sheets[mainSheet], mainSheet);
   const aCur = parsePyeong(wb.Sheets[findPyeongSheet(wb, yyCur) ?? ""]);
   const aPrev = parsePyeong(wb.Sheets[findPyeongSheet(wb, yyPrev) ?? ""]);
   // (store|cat|brand) 미스 시 폴백: 평당의 cat 표기가 매출비교와 달라도 (store|brand) 단일 매칭이면 area 회수.
@@ -214,11 +284,6 @@ export interface OfflineMonthlyHistRow {
   store_cnt: number;
 }
 
-function daysInMonth(ym: string): number {
-  const [y, m] = ym.split("-").map(Number);
-  if (!y || !m) return 30;
-  return new Date(y, m, 0).getDate();
-}
 
 type HistMetric = "sales" | "gp" | "area" | "store_cnt";
 interface HistColDef { metric: HistMetric; ym: string; col: number }

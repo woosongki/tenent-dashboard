@@ -1,6 +1,7 @@
 import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
+import { cumDays as cumDaysOf, daysInMonth, prevYearYm } from "./periods";
 import { decomposeSymmetric } from "./decompose";
 import { computeDecomposition, type Decomposition } from "./diagnose";
 import type { OffRank, OffSub } from "./queries";
@@ -20,21 +21,6 @@ import type { OffRank, OffSub } from "./queries";
 export type LifestyleScope = "month" | "cum";
 const LIFESTYLE_DIVISION = "기타";
 
-function daysInMonth(ym: string): number {
-  const d = ym.replace(/[^0-9]/g, "");
-  const y = Number(d.slice(0, 4)), m = Number(d.slice(4, 6));
-  if (!y || !m) return 30;
-  return new Date(y, m, 0).getDate();
-}
-/** 해당 연도 1/1 ~ 기준월 말일 경과일수 (queries.cumDays 동일 규칙). */
-function cumDaysOf(year: string, throughYm: string | null): number {
-  const y = Number(year);
-  if (!throughYm || Number.isNaN(y)) return 181;
-  const m = Number(throughYm.replace(/[^0-9]/g, "").slice(4, 6));
-  if (!m) return 181;
-  const end = new Date(y, m, 0), start = new Date(y, 0, 1);
-  return Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
-}
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const pct1 = (num: number, den: number) => (den ? +(((num) / den) * 100).toFixed(1) : 0);
 
@@ -56,6 +42,8 @@ export interface LifestyleStoreLine {
 export interface LifestyleReport {
   scope: LifestyleScope;
   curLabel: string; prevLabel: string; days: number; dayNoun: string; // '영업일' | '누적일'
+  /** 실제 집계 구간 설명 (U5) — 예: "12월 1~6일 누적 (월 중간)", "1~11월 누적" */
+  periodNote: string;
   totals: {
     salesCur: number; salesPrev: number; salesDelta: number; salesGrowthPct: number;
     areaCur: number; areaPrev: number; areaDelta: number; areaGrowthPct: number;
@@ -76,7 +64,7 @@ interface Loaded {
   scope: LifestyleScope;
   cur: string; prev: string; rows: NRow[];
   daysCur: number; daysPrev: number;
-  curLabel: string; prevLabel: string; days: number; dayNoun: string;
+  curLabel: string; prevLabel: string; days: number; dayNoun: string; periodNote: string;
 }
 
 async function fetchRaw(table: string, col: string, periods: string[], withDays: boolean) {
@@ -106,13 +94,15 @@ async function loadMonth(): Promise<Loaded | null> {
   const { data: latest } = await sb.from("sales_offline_month").select("ym").order("ym", { ascending: false }).limit(1).maybeSingle();
   const cur = (latest?.ym as string | undefined) ?? null;
   if (!cur) return null;
-  const prev = `${Number(cur.slice(0, 4)) - 1}${cur.slice(4)}`;
+  const prev = prevYearYm(cur);
   const raw = (await fetchRaw("sales_offline_month", "ym", [cur, prev], true)).filter((r) => !isOthersBrand(r.brand));
   if (raw.length === 0) return null;
   // 동일 일수 N — 당월 파일 days, 없으면 캘린더 말일. 당기·전기 공통.
   const N = raw.find((r) => r.p === cur && r.days != null)?.days ?? daysInMonth(cur);
   const rows: NRow[] = raw.map((r) => ({ brand: r.brand, store: r.store, sales: r.sales, area: r.area, p: r.p })); // area_raw=평
-  return { scope: "month", cur, prev, rows, daysCur: N, daysPrev: N, curLabel: cur, prevLabel: prev, days: N, dayNoun: "영업일" };
+  const monthNo = Number(cur.slice(5, 7));
+  const periodNote = N < daysInMonth(cur) ? `${monthNo}월 1~${N}일 누적 (월 중간)` : `${monthNo}월 전체 (${N}일)`;
+  return { scope: "month", cur, prev, rows, daysCur: N, daysPrev: N, curLabel: cur, prevLabel: prev, days: N, dayNoun: "영업일", periodNote };
 }
 
 async function loadCum(): Promise<Loaded | null> {
@@ -131,7 +121,9 @@ async function loadCum(): Promise<Loaded | null> {
     brand: r.brand, store: r.store, sales: r.sales, p: r.p,
     area: r.area / (r.p === cur ? dc : dp),
   }));
-  return { scope: "cum", cur, prev, rows, daysCur: dc, daysPrev: dp, curLabel: `${cur} 누적`, prevLabel: `${prev} 누적`, days: dc, dayNoun: "누적일" };
+  const throughMonth = through ? Number(through.slice(5, 7)) : null;
+  const periodNote = throughMonth ? `1~${throughMonth}월 누적 (${dc}일)` : `연 누적 (${dc}일)`;
+  return { scope: "cum", cur, prev, rows, daysCur: dc, daysPrev: dp, curLabel: `${cur} 누적`, prevLabel: `${prev} 누적`, days: dc, dayNoun: "누적일", periodNote };
 }
 
 /** 라이프스타일 리포트 (당월 또는 누적). 데이터 없으면 null. */
@@ -232,7 +224,7 @@ export async function getLifestyleReport(scope: LifestyleScope): Promise<Lifesty
   const exDppPrev = dppOf(exS0, exA0, dp);
 
   return {
-    scope, curLabel: L.curLabel, prevLabel: L.prevLabel, days: L.days, dayNoun: L.dayNoun,
+    scope, curLabel: L.curLabel, prevLabel: L.prevLabel, days: L.days, dayNoun: L.dayNoun, periodNote: L.periodNote,
     totals: {
       salesCur, salesPrev, salesDelta: salesCur - salesPrev, salesGrowthPct: pct1(salesCur - salesPrev, salesPrev),
       areaCur: round1(areaCur), areaPrev: round1(areaPrev), areaDelta: round1(areaCur - areaPrev), areaGrowthPct: pct1(areaCur - areaPrev, areaPrev),
