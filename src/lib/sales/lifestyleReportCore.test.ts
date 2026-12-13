@@ -59,3 +59,34 @@ describe("D4: 면적 미매칭 매출은 일평당에서 제외", () => {
     expect(bucketSum(r)).toBe(400);
   });
 });
+
+describe("브랜드별(U3) · 모던하우스 제외(U4) · 지점 수(U2)", () => {
+  const rows = [
+    row("강서", "모던하우스", C, 1_500, 15), row("강서", "모던하우스", P, 1_000, 10),
+    row("강서", "키즈랜드", C, 300, 5),
+    row("유성", "모던하우스", C, 700, 7),
+    row("광명", "코코몽", P, 400, 4),
+  ];
+  const r = computeLifestyleReport(input(rows));
+
+  it("브랜드별 버킷 합 = 브랜드 매출 증감, 브랜드 합 = 전체 증감", () => {
+    for (const b of r.brands) expect(b.newExpand + b.existing + b.closed).toBe(b.salesDelta);
+    expect(r.brands.reduce((t, b) => t + b.salesDelta, 0)).toBe(r.decomposition.total);
+    const mh = r.brands.find((b) => b.brand === "모던하우스")!;
+    expect(mh.storesPrev).toBe(1);
+    expect(mh.storesCur).toBe(2);
+  });
+
+  it("지점 수: 신규·퇴점 집계", () => {
+    expect(r.totals.storeNew).toBe(1);     // 유성
+    expect(r.totals.storeClosed).toBe(1);  // 광명
+  });
+
+  it("모던하우스 제외 보기", async () => {
+    const { isModernHouse } = await import("./lifestyleReportCore");
+    const ex = computeLifestyleReport(input(rows), isModernHouse);
+    expect(ex.brands.map((b) => b.brand).sort()).toEqual(["코코몽", "키즈랜드"]);
+    expect(ex.totals.salesCur).toBe(300);
+    expect(isModernHouse("모던하우스공통(MODERN HOUSE")).toBe(true);
+  });
+});

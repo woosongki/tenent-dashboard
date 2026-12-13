@@ -2,7 +2,7 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
 import { cumDays as cumDaysOf, daysInMonth, prevYearYm } from "./periods";
-import { computeLifestyleReport, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
+import { computeLifestyleReport, isModernHouse, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
 
 // 라이프스타일 부문 실적 리포트 — "면적 늘어서 오른 것 아니냐" 도전에 답하기 위한 성장 분해.
 //
@@ -17,7 +17,7 @@ import { computeLifestyleReport, type LifestyleInput, type LifestyleReport, type
 // 라이프스타일 = division "기타"(displayDivision: 기타→라이프스타일). '그외' 브랜드는 제외.
 
 // 타입·계산은 lifestyleReportCore.ts (순수 함수, 테스트 대상). 기존 import 경로 유지를 위해 재수출.
-export type { LifestyleReport, LifestyleScope, LifestyleStoreLine, StoreKind } from "./lifestyleReportCore";
+export type { LifestyleReport, LifestyleScope, LifestyleStoreLine, LifestyleBrandLine, StoreKind } from "./lifestyleReportCore";
 const LIFESTYLE_DIVISION = "기타";
 type Loaded = LifestyleInput;
 
@@ -80,9 +80,12 @@ async function loadCum(): Promise<Loaded | null> {
   return { scope: "cum", cur, prev, rows, daysCur: dc, daysPrev: dp, curLabel: `${cur} 누적`, prevLabel: `${prev} 누적`, days: dc, dayNoun: "누적일", periodNote };
 }
 
+/** 전체 / 모던하우스 제외(U4) 두 보기 — 같은 로딩 결과로 계산만 두 번. */
+export interface LifestyleReportPair { all: LifestyleReport; exModern: LifestyleReport }
+
 /** 라이프스타일 리포트 (당월 또는 누적). 데이터 없으면 null. */
-export async function getLifestyleReport(scope: LifestyleScope): Promise<LifestyleReport | null> {
+export async function getLifestyleReport(scope: LifestyleScope): Promise<LifestyleReportPair | null> {
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
-  return computeLifestyleReport(L);
+  return { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
 }

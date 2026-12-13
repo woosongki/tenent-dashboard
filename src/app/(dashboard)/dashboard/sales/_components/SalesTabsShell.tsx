@@ -7,7 +7,7 @@ import OfflineTab from "./OfflineTab";
 import OfflineDetailTab from "./OfflineDetailTab";
 import LifestyleReportTab from "./LifestyleReportTab";
 import type { OnlineRank, OffRank, OffOthers } from "@/lib/sales/queries";
-import type { LifestyleReport } from "@/lib/sales/lifestyleReport";
+import type { LifestyleReportPair } from "@/lib/sales/lifestyleReport";
 
 interface OnlineProps {
   ym: string;
@@ -52,8 +52,8 @@ interface Props {
   monthActive: MonthActive | null;  // 오프라인 당월 활성 키 (이탈 판정)
   onlineMonthActive: { brands: string[]; stores: string[] } | null;  // 온라인 당월 활성 키
   cumMonths: number;              // 누적 개월수 (예: "2026-06" → 6) — 누적상세 월평균 계산용
-  lifestyleMonth: LifestyleReport | null;  // 라이프스타일 부문 리포트 (당월)
-  lifestyleCum: LifestyleReport | null;    // 라이프스타일 부문 리포트 (누적)
+  lifestyleMonth: LifestyleReportPair | null;  // 라이프스타일 부문 리포트 (당월) — 전체/모던하우스 제외
+  lifestyleCum: LifestyleReportPair | null;    // 라이프스타일 부문 리포트 (누적) — 전체/모던하우스 제외
   hist: HistBundle | null;        // 오프라인 월별 이력 (신규)
 }
 

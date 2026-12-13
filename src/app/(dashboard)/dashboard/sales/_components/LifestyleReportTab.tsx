@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, useState } from "react";
-import type { LifestyleReport, LifestyleStoreLine, LifestyleScope } from "@/lib/sales/lifestyleReport";
+import type { LifestyleReport, LifestyleReportPair, LifestyleStoreLine, LifestyleBrandLine, LifestyleScope } from "@/lib/sales/lifestyleReport";
 import DecompositionView from "./DecompositionView";
 
 const eok = (n: number) => (n / 1e8).toFixed(1);            // 억 (1자리)
@@ -32,21 +32,42 @@ function headline(t: LifestyleReport["totals"]): { verb: string; delta: string }
 }
 
 type SortKey = "store" | "kind" | "areaCur" | "areaDelta" | "dppCur" | "dppGrowthPct" | "salesCur" | "areaEffect" | "effEffect";
+type BrandSortKey = "brand" | "storesCur" | "salesCur" | "salesGrowthPct" | "newExpand" | "existing" | "closed" | "dppCur" | "dppGrowthPct";
 
-export default function LifestyleReportTab({ month, cum }: { month: LifestyleReport | null; cum: LifestyleReport | null }) {
+export default function LifestyleReportTab({ month, cum }: { month: LifestyleReportPair | null; cum: LifestyleReportPair | null }) {
   const [scope, setScope] = useState<LifestyleScope>(month ? "month" : "cum");
-  const report = scope === "month" ? month : cum;
+  // U4: 모던하우스 제외 보기 — 부문 매출 대부분을 차지해 나머지 브랜드 성장이 묻히므로
+  const [exModern, setExModern] = useState(false);
+  const pair = scope === "month" ? month : cum;
+  const report = pair ? (exModern ? pair.exModern : pair.all) : null;
   const html = useMemo(() => (report ? buildStandaloneHtml(report) : ""), [report]);
   const [sortKey, setSortKey] = useState<SortKey>("salesCur");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [expanded, setExpanded] = useState<string | null>(null);
+  // U3: 지점별 / 브랜드별 보기
+  const [view, setView] = useState<"store" | "brand">("store");
+  const [bSortKey, setBSortKey] = useState<BrandSortKey>("salesCur");
+  const [bDir, setBDir] = useState<"asc" | "desc">("desc");
 
   const scopeTabs = (
-    <div className="flex gap-1.5">
+    <div className="flex flex-wrap items-center gap-1.5">
       <ScopeBtn active={scope === "month"} disabled={!month} onClick={() => setScope("month")}>📅 당월</ScopeBtn>
       <ScopeBtn active={scope === "cum"} disabled={!cum} onClick={() => setScope("cum")}>🏆 누적</ScopeBtn>
+      <span className="mx-1 h-5 w-px bg-[#0a0a0a]/20" />
+      <ScopeBtn active={exModern} disabled={!pair} onClick={() => { setExModern((v) => !v); setExpanded(null); }}>
+        {exModern ? "☑" : "☐"} 모던하우스 제외
+      </ScopeBtn>
     </div>
   );
+
+  const sortedBrands = useMemo(() => {
+    const arr = [...(report?.brands ?? [])];
+    const mul = bDir === "asc" ? 1 : -1;
+    arr.sort((a, b) => bSortKey === "brand"
+      ? a.brand.localeCompare(b.brand, "ko") * mul
+      : ((a[bSortKey] as number) - (b[bSortKey] as number)) * mul);
+    return arr;
+  }, [report, bSortKey, bDir]);
 
   const sortedStores = useMemo(() => {
     const arr = [...(report?.stores ?? [])];
@@ -79,6 +100,11 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
     else { setSortKey(k); setDir(k === "store" ? "asc" : "desc"); }
   }
   const arrow = (k: SortKey) => (sortKey === k ? (dir === "asc" ? " ▲" : " ▼") : "");
+  function bToggle(k: BrandSortKey) {
+    if (bSortKey === k) setBDir((x) => (x === "asc" ? "desc" : "asc"));
+    else { setBSortKey(k); setBDir(k === "brand" ? "asc" : "desc"); }
+  }
+  const bArrow = (k: BrandSortKey) => (bSortKey === k ? (bDir === "asc" ? " ▲" : " ▼") : "");
 
   function download() {
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
@@ -98,7 +124,7 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       {/* 헤더 + 내보내기 */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-[15px] font-extrabold text-[#0a0a0a]">라이프스타일 부문 실적 리포트 · {scope === "month" ? "당월" : "누적"}</h3>
+          <h3 className="text-[15px] font-extrabold text-[#0a0a0a]">라이프스타일 부문 실적 리포트 · {scope === "month" ? "당월" : "누적"}{exModern ? " · 모던하우스 제외" : ""}</h3>
           <p className="text-[11px] font-bold text-[#0a0a0a]/55">
             {report.prevLabel} → {report.curLabel} · <span className="bg-yellow-300 px-1 text-[#0a0a0a]">{report.periodNote}</span> · 일평당매출 = 매출 ÷ (면적 × {report.dayNoun})
           </p>
@@ -128,10 +154,13 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       </div>
 
       {/* KPI 3장 */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi title="매출" cur={`${eok(t.salesCur)}억`} prev={`${eok(t.salesPrev)}억`} pct={t.salesGrowthPct} />
         <Kpi title="전용면적" cur={`${t.areaCur.toLocaleString()}평`} prev={`${t.areaPrev.toLocaleString()}평`} pct={t.areaGrowthPct} sub={`${t.areaDelta >= 0 ? "+" : ""}${t.areaDelta.toLocaleString()}평`} />
         <Kpi title="일평당매출 (원/평·일)" cur={won(t.dppCur)} prev={won(t.dppPrev)} pct={t.dppGrowthPct} highlight />
+        <Kpi title="지점 수" cur={`${t.storeCur}곳`} prev={`${t.storePrev}곳`}
+          pct={t.storePrev ? Math.round(((t.storeCur - t.storePrev) / t.storePrev) * 1000) / 10 : 0}
+          sub={`신규 ${t.storeNew} · 퇴점 ${t.storeClosed}`} />
       </div>
 
       {/* 데이터 품질 안내 (D3·D4) — 해당될 때만 */}
@@ -149,7 +178,18 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       {/* 성장 분해 막대 (3버킷) */}
       <Waterfall g={g} />
 
+      {/* U3: 보기 전환 */}
+      <div className="flex gap-1.5">
+        <ScopeBtn active={view === "store"} onClick={() => setView("store")}>🏬 지점별 ({report.stores.length})</ScopeBtn>
+        <ScopeBtn active={view === "brand"} onClick={() => setView("brand")}>🏷 브랜드별 ({report.brands.length})</ScopeBtn>
+      </div>
+
+      {view === "brand" && (
+        <BrandTable rows={sortedBrands} toggle={bToggle} arrow={bArrow} />
+      )}
+
       {/* 지점별 표 — 전 컬럼 정렬 */}
+      {view === "store" && (
       <div className="overflow-x-auto border-[2px] border-[#0a0a0a]">
         <table className="w-full min-w-[760px] text-[12px]">
           <thead className="bg-[#0a0a0a] text-white select-none">
@@ -207,10 +247,61 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
           </tbody>
         </table>
       </div>
+      )}
       <p className="text-[10px] font-medium text-[#0a0a0a]/55">
         평수증가효과 = (당기−전기 면적) × 평균 평당매출(→ 신규출점으로 합산) · 기존점매출 = 평균 면적 × (당기−전기 평당매출).
         대칭(Shapley) 분해라 합은 정확히 매출 증감과 일치. 신규점·평수증가는 모두 신규출점으로 집계. 금액 단위: 억/백만.
+        {view === "brand" && " 브랜드별은 지점×브랜드 단위로 분해해 합산 — 지점별 합계와 버킷 배분이 조금 다를 수 있으나 각각 합은 매출 증감과 일치."}
       </p>
+    </div>
+  );
+}
+
+function BrandTable({ rows, toggle, arrow }: {
+  rows: LifestyleBrandLine[];
+  toggle: (k: BrandSortKey) => void;
+  arrow: (k: BrandSortKey) => string;
+}) {
+  const cols: [BrandSortKey, string, string][] = [
+    ["brand", "브랜드", "text-left"], ["storesCur", "지점(전→당)", "text-right"],
+    ["salesCur", "매출(백만)", "text-right"], ["salesGrowthPct", "전년비", "text-right"],
+    ["newExpand", "신규출점", "text-right"], ["existing", "기존점매출", "text-right"], ["closed", "퇴점", "text-right"],
+    ["dppCur", "일평당(전→당)", "text-right"], ["dppGrowthPct", "일평당증감", "text-right"],
+  ];
+  const signed = (n: number) => (n === 0 ? "—" : `${n > 0 ? "+" : ""}${mil(n)}`);
+  const tone = (n: number) => (n > 0 ? "#0d9e6e" : n < 0 ? "#e53e3e" : "#94a3b8");
+  return (
+    <div className="overflow-x-auto border-[2px] border-[#0a0a0a]">
+      <table className="w-full min-w-[820px] text-[12px]">
+        <thead className="bg-[#0a0a0a] text-white select-none">
+          <tr>
+            {cols.map(([k, label, align]) => (
+              <th key={k} onClick={() => toggle(k)} className={`px-2 py-2 cursor-pointer hover:bg-white/10 whitespace-nowrap ${align}`}>
+                {label}{arrow(k)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((b) => (
+            <tr key={b.brand} className={`border-b border-slate-100 ${b.salesCur <= 0 ? "opacity-55" : ""}`}>
+              <td className="px-3 py-1.5 font-bold text-[#0a0a0a] whitespace-nowrap">{b.brand}</td>
+              <td className="px-2 py-1.5 text-right font-mono text-slate-600">{b.storesPrev}→{b.storesCur}</td>
+              <td className="px-2 py-1.5 text-right font-mono font-bold">{mil(b.salesCur)}</td>
+              <td className="px-2 py-1.5 text-right font-mono font-bold" style={{ color: b.salesPrev <= 0 ? "#7c3aed" : tone(b.salesGrowthPct) }}>
+                {b.salesPrev <= 0 ? "신규" : pctS(b.salesGrowthPct)}
+              </td>
+              <td className="px-2 py-1.5 text-right font-mono" style={{ color: b.newExpand ? "#7c3aed" : "#94a3b8" }}>{signed(b.newExpand)}</td>
+              <td className="px-2 py-1.5 text-right font-mono" style={{ color: tone(b.existing) }}>{signed(b.existing)}</td>
+              <td className="px-2 py-1.5 text-right font-mono" style={{ color: tone(b.closed) }}>{signed(b.closed)}</td>
+              <td className="px-2 py-1.5 text-right font-mono text-slate-600 whitespace-nowrap">{won(b.dppPrev)}→{won(b.dppCur)}</td>
+              <td className="px-2 py-1.5 text-right font-mono font-bold" style={{ color: b.dppPrev ? tone(b.dppGrowthPct) : "#94a3b8" }}>
+                {b.dppPrev ? pctS(b.dppGrowthPct) : "—"}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

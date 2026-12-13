@@ -50,6 +50,21 @@ export interface LifestyleStoreLine {
   decomposition?: Decomposition;
 }
 
+/** 브랜드별 성장 분해 (U3) — 지점×브랜드 단위로 분해해 브랜드로 합산. 합 = 브랜드 매출 증감. */
+export interface LifestyleBrandLine {
+  brand: string;
+  storesCur: number; storesPrev: number;
+  salesCur: number; salesPrev: number; salesDelta: number; salesGrowthPct: number;
+  /** 신규출점(신규 입점 지점 + 기존 지점 평수증가 효과) */
+  newExpand: number;
+  /** 기존점 매출(동일면적 성장 + 면적 미확인·미매칭 증감) */
+  existing: number;
+  /** 퇴점 지점 손실 (음수) */
+  closed: number;
+  areaCur: number; areaPrev: number;
+  dppCur: number; dppPrev: number; dppGrowthPct: number;
+}
+
 export interface LifestyleReport {
   scope: LifestyleScope;
   curLabel: string; prevLabel: string; days: number; dayNoun: string;
@@ -60,6 +75,8 @@ export interface LifestyleReport {
     areaCur: number; areaPrev: number; areaDelta: number; areaGrowthPct: number;
     dppCur: number; dppPrev: number; dppGrowthPct: number;
     storeCur: number; storePrev: number;
+    /** 신규·퇴점 지점 수 (U2) */
+    storeNew: number; storeClosed: number;
     /** 면적 미매칭 매출 (D4) — 일평당 계산에서 제외 */
     unmatchedCur: number; unmatchedPrev: number;
   };
@@ -71,6 +88,7 @@ export interface LifestyleReport {
     areaUnknownCount: number;
   };
   stores: LifestyleStoreLine[];
+  brands: LifestyleBrandLine[];
 }
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -183,6 +201,35 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
   }
   stores.sort((a, b) => b.salesCur - a.salesCur);
 
+  // 브랜드별 (U3): 지점×브랜드 leaf 마다 같은 규칙으로 분류·분해 후 브랜드로 합산.
+  const brandAgg = new Map<string, { e: Agg; storesCur: number; storesPrev: number; newExpand: number; existing: number; closed: number }>();
+  for (const bm of byStoreBrand.values()) {
+    for (const [brand, le] of bm) {
+      const c = classifyAndSplit(le);
+      if (!c.kind) continue;
+      const b = brandAgg.get(brand) ?? { e: emptyAgg(), storesCur: 0, storesPrev: 0, newExpand: 0, existing: 0, closed: 0 };
+      b.e.s1 += le.s1; b.e.s0 += le.s0; b.e.m1 += le.m1; b.e.m0 += le.m0; b.e.a1 += le.a1; b.e.a0 += le.a0;
+      if (le.s1 > 0) b.storesCur++;
+      if (le.s0 > 0) b.storesPrev++;
+      b.newExpand += c.newEff + c.areaEffect;
+      b.existing += c.effEffect;
+      b.closed += c.closedEff;
+      brandAgg.set(brand, b);
+    }
+  }
+  const brands: LifestyleBrandLine[] = [...brandAgg.entries()].map(([brand, b]) => {
+    const dCur = dppOf(b.e.m1, b.e.a1, dc), dPrev = dppOf(b.e.m0, b.e.a0, dp);
+    const delta = b.e.s1 - b.e.s0;
+    const newExpand = Math.round(b.newExpand), closed = Math.round(b.closed);
+    return {
+      brand, storesCur: b.storesCur, storesPrev: b.storesPrev,
+      salesCur: b.e.s1, salesPrev: b.e.s0, salesDelta: delta, salesGrowthPct: pct1(delta, b.e.s0),
+      newExpand, closed, existing: delta - newExpand - closed,   // 반올림 잔차 흡수 → 합 정확
+      areaCur: round1(b.e.a1), areaPrev: round1(b.e.a0),
+      dppCur: Math.round(dCur), dppPrev: Math.round(dPrev), dppGrowthPct: pct1(dCur - dPrev, dPrev),
+    };
+  }).sort((a, b) => b.salesCur - a.salesCur);
+
   let sCur = 0, sPrev = 0, mCur = 0, mPrev = 0, aCur = 0, aPrev = 0;
   for (const e of byStore.values()) { sCur += e.s1; sPrev += e.s0; mCur += e.m1; mPrev += e.m0; aCur += e.a1; aPrev += e.a0; }
   const dppCur = dppOf(mCur, aCur, dc);
@@ -199,6 +246,8 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
       dppCur: Math.round(dppCur), dppPrev: Math.round(dppPrev), dppGrowthPct: pct1(dppCur - dppPrev, dppPrev),
       storeCur: stores.filter((s) => s.kind !== "closed").length,
       storePrev: stores.filter((s) => s.salesPrev > 0).length,
+      storeNew: stores.filter((s) => s.kind === "new").length,
+      storeClosed: stores.filter((s) => s.kind === "closed").length,
       unmatchedCur: sCur - mCur, unmatchedPrev: sPrev - mPrev,
     },
     decomposition: {
@@ -210,8 +259,12 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
       existingCount, areaUnknownCount,
     },
     stores,
+    brands,
   };
 }
+
+/** 모던하우스 제외 보기(U4) — 부문 매출 대부분을 차지해 나머지 브랜드 성장이 묻히므로. */
+export const isModernHouse = (brand: string) => /모던하우스|MODERN\s*HOUSE/i.test(brand);
 
 function roundBuckets(b: { newStore: number; closedStore: number; existingArea: number; existingEff: number }, total: number) {
   const newStore = Math.round(b.newStore), closedStore = Math.round(b.closedStore), existingArea = Math.round(b.existingArea);
