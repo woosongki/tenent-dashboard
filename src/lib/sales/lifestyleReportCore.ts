@@ -270,3 +270,39 @@ function roundBuckets(b: { newStore: number; closedStore: number; existingArea: 
   const newStore = Math.round(b.newStore), closedStore = Math.round(b.closedStore), existingArea = Math.round(b.existingArea);
   return { newStore, closedStore, existingArea, existingEff: total - newStore - closedStore - existingArea };
 }
+
+// ── 월별 추이 (U6) — sales_offline_monthly_hist ───────────────────────────
+/** 월별 이력 입력 행. areaDays = 평·일 (테이블 area_raw, 실면적 × 해당 월 일수). */
+export interface TrendRow { brand: string; ym: string; sales: number; areaDays: number }
+
+export interface LifestyleTrendMonth {
+  m: number;                          // 1~12
+  s1: number | null; s0: number | null;       // 당년/전년 매출 (없으면 null)
+  dpp1: number | null; dpp0: number | null;   // 일평당매출 (매칭 매출 ÷ 평·일)
+}
+export interface LifestyleTrend { year: string; prevYear: string; months: LifestyleTrendMonth[] }
+
+export function computeLifestyleTrend(
+  rows: TrendRow[], year: string, prevYear: string, excludeBrand?: (brand: string) => boolean,
+): LifestyleTrend {
+  const agg = new Map<string, { s: number; m: number; a: number }>();   // key = ym
+  for (const r of rows) {
+    if (excludeBrand?.(r.brand)) continue;
+    const e = agg.get(r.ym) ?? { s: 0, m: 0, a: 0 };
+    e.s += r.sales;
+    if (r.areaDays > 0) { e.m += r.sales; e.a += r.areaDays; }
+    agg.set(r.ym, e);
+  }
+  const pick = (y: string, m: number) => agg.get(`${y}-${String(m).padStart(2, "0")}`);
+  const months: LifestyleTrendMonth[] = [];
+  for (let m = 1; m <= 12; m++) {
+    const c = pick(year, m), p = pick(prevYear, m);
+    months.push({
+      m,
+      s1: c ? c.s : null, s0: p ? p.s : null,
+      dpp1: c && c.a > 0 ? Math.round(c.m / c.a) : null,
+      dpp0: p && p.a > 0 ? Math.round(p.m / p.a) : null,
+    });
+  }
+  return { year, prevYear, months };
+}

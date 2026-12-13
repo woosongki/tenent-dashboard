@@ -7,7 +7,7 @@ import {
   getOfflineMeta, getOfflineCum, getOfflineMonth, cumDays,
   getOfflineHistMeta, getOfflineHistYearBundle,
 } from "@/lib/sales/queries";
-import { getLifestyleReport } from "@/lib/sales/lifestyleReport";
+import { getLifestyleReport, getLifestyleTrend } from "@/lib/sales/lifestyleReport";
 import TopBar from "@/components/layout/TopBar";
 import PageHeader from "@/components/ui/PageHeader";
 import DataFreshnessBadge from "@/components/ui/DataFreshnessBadge";
@@ -74,10 +74,15 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       return { offCum, offMonth, monthYm: offMeta.monthYm, cumYear: offMeta.cumYear, cumThroughYm: offMeta.cumThroughYm };
     }),
     // 라이프스타일 부문 리포트 (당월·누적) — 성장 분해
-    safe(async () => ({
-      month: await getLifestyleReport("month"),
-      cum: await getLifestyleReport("cum"),
-    })),
+    safe(async () => {
+      const [month, cum, trend] = await Promise.all([
+        getLifestyleReport("month"),
+        getLifestyleReport("cum"),
+        // 월별 추이(U6)는 이력 테이블 미적용이어도 리포트 본문은 살린다
+        getLifestyleTrend().catch((e) => { console.error("[sales] 라이프스타일 추이 로드 실패:", e); return null; }),
+      ]);
+      return { month, cum, trend };
+    }),
     // 오프라인 월별 이력 — 누적탭 하위 [월별 서브탭]. 선택 연도(?histYear) 기본 최신.
     safe(async () => {
       const meta = await getOfflineHistMeta();
@@ -146,7 +151,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
             action={<DataFreshnessBadge monthYm={offMeta.monthYm} />}
           />
 
-        <SalesTabsShell online={online} onlineCum={onlineCum} offCum={offCum} offMonth={offMonth} monthActive={monthActive} onlineMonthActive={onlineMonthActive} cumMonths={cumMonths} lifestyleMonth={lifestyle?.month ?? null} lifestyleCum={lifestyle?.cum ?? null} hist={hist} />
+        <SalesTabsShell online={online} onlineCum={onlineCum} offCum={offCum} offMonth={offMonth} monthActive={monthActive} onlineMonthActive={onlineMonthActive} cumMonths={cumMonths} lifestyleMonth={lifestyle?.month ?? null} lifestyleCum={lifestyle?.cum ?? null} lifestyleTrend={lifestyle?.trend ?? null} hist={hist} />
 
           <p className="text-[10px] font-bold uppercase tracking-wider text-[#0a0a0a]/55">
             Supabase 라이브 데이터 · 오프라인(특정) 누적{offMeta.cumYear ? ` ${offMeta.cumYear}` : ""}·당월{offMeta.monthYm ? ` ${offMeta.monthYm}` : ""} + 온라인 · 부문/복종/지점/브랜드 · 월 1회 갱신

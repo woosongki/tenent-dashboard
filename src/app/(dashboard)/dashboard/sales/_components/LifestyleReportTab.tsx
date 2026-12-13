@@ -3,6 +3,9 @@
 import { Fragment, useMemo, useState } from "react";
 import type { LifestyleReport, LifestyleReportPair, LifestyleStoreLine, LifestyleBrandLine, LifestyleScope } from "@/lib/sales/lifestyleReport";
 import DecompositionView from "./DecompositionView";
+import type { LifestyleTrendPair } from "@/lib/sales/lifestyleReport";
+import type { LifestyleTrend } from "@/lib/sales/lifestyleReportCore";
+import { LIFESTYLE_COLORS, lifestyleExportFilename, renderLifestyleHtml } from "@/lib/sales/export-lifestyle-html";
 
 const eok = (n: number) => (n / 1e8).toFixed(1);            // 억 (1자리)
 const eokS = (n: number) => `${n >= 0 ? "+" : ""}${(n / 1e8).toFixed(1)}`;
@@ -31,16 +34,24 @@ function headline(t: LifestyleReport["totals"]): { verb: string; delta: string }
   return { verb: "변동 없음", delta: "0억" };
 }
 
+type StoreFilter = "all" | "existing" | "new" | "closed" | "down" | "check";
+const STORE_FILTERS: [StoreFilter, string][] = [
+  ["all", "전체"], ["existing", "기존"], ["new", "신규"], ["closed", "퇴점"], ["down", "일평당 하락"], ["check", "면적 확인필요"],
+];
+
 type SortKey = "store" | "kind" | "areaCur" | "areaDelta" | "dppCur" | "dppGrowthPct" | "salesCur" | "areaEffect" | "effEffect";
 type BrandSortKey = "brand" | "storesCur" | "salesCur" | "salesGrowthPct" | "newExpand" | "existing" | "closed" | "dppCur" | "dppGrowthPct";
 
-export default function LifestyleReportTab({ month, cum }: { month: LifestyleReportPair | null; cum: LifestyleReportPair | null }) {
+export default function LifestyleReportTab({ month, cum, trend }: { month: LifestyleReportPair | null; cum: LifestyleReportPair | null; trend: LifestyleTrendPair | null }) {
   const [scope, setScope] = useState<LifestyleScope>(month ? "month" : "cum");
   // U4: 모던하우스 제외 보기 — 부문 매출 대부분을 차지해 나머지 브랜드 성장이 묻히므로
   const [exModern, setExModern] = useState(false);
   const pair = scope === "month" ? month : cum;
   const report = pair ? (exModern ? pair.exModern : pair.all) : null;
-  const html = useMemo(() => (report ? buildStandaloneHtml(report) : ""), [report]);
+  const trendView = trend ? (exModern ? trend.exModern : trend.all) : null;
+  // U7: 지점표 필터·검색
+  const [kindFilter, setKindFilter] = useState<StoreFilter>("all");
+  const [q, setQ] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("salesCur");
   const [dir, setDir] = useState<"asc" | "desc">("desc");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -70,7 +81,12 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
   }, [report, bSortKey, bDir]);
 
   const sortedStores = useMemo(() => {
-    const arr = [...(report?.stores ?? [])];
+    const arr = (report?.stores ?? []).filter((s) => {
+      if (q && !s.store.includes(q)) return false;
+      if (kindFilter === "down") return s.kind === "existing" && s.dppPrev > 0 && s.dppGrowthPct < 0;
+      if (kindFilter === "check") return s.areaUnknown || s.unmatchedPct >= 5;
+      return kindFilter === "all" || s.kind === kindFilter;
+    });
     const mul = dir === "asc" ? 1 : -1;
     arr.sort((a, b) => {
       if (sortKey === "store") return a.store.localeCompare(b.store, "ko") * mul;
@@ -78,7 +94,7 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       return ((a[sortKey] as number) - (b[sortKey] as number)) * mul;
     });
     return arr;
-  }, [report, sortKey, dir]);
+  }, [report, sortKey, dir, kindFilter, q]);
 
   if (!report) {
     return (
@@ -107,11 +123,14 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
   const bArrow = (k: BrandSortKey) => (bSortKey === k ? (bDir === "asc" ? " ▲" : " ▼") : "");
 
   function download() {
+    // U8: 내려받는 순간 생성(스냅샷 시각 정확) — 화면과 같은 보기(당월/누적 · 전체/모던하우스 제외)
+    const variant = exModern ? "모던하우스 제외" : "전체";
+    const html = renderLifestyleHtml({ report: report!, trend: trendView, variant, generatedAt: new Date().toISOString() });
     const blob = new Blob([html], { type: "text/html;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `라이프스타일_실적리포트_${report!.curLabel}.html`;
+    a.download = lifestyleExportFilename(report!, variant);
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -178,6 +197,9 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       {/* 성장 분해 막대 (3버킷) */}
       <Waterfall g={g} />
 
+      {/* U6: 월별 추이 */}
+      {trendView && <TrendChart t={trendView} />}
+
       {/* U3: 보기 전환 */}
       <div className="flex gap-1.5">
         <ScopeBtn active={view === "store"} onClick={() => setView("store")}>🏬 지점별 ({report.stores.length})</ScopeBtn>
@@ -186,6 +208,21 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
 
       {view === "brand" && (
         <BrandTable rows={sortedBrands} toggle={bToggle} arrow={bArrow} />
+      )}
+
+      {/* U7: 지점표 필터·검색 */}
+      {view === "store" && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {STORE_FILTERS.map(([k, label]) => (
+            <button key={k} onClick={() => { setKindFilter(k); setExpanded(null); }}
+              className={`border-[2px] border-[#0a0a0a] px-2.5 py-1 text-[11.5px] font-bold transition ${kindFilter === k ? "bg-yellow-300 shadow-[2px_2px_0_0_#0a0a0a]" : "bg-white hover:bg-yellow-50"}`}>
+              {label}
+            </button>
+          ))}
+          <input type="search" value={q} onChange={(e) => { setQ(e.target.value.trim()); setExpanded(null); }} placeholder="지점 검색"
+            className="ml-1 w-40 border-[2px] border-[#0a0a0a] bg-white px-2 py-1 text-[12px] outline-none" />
+          <span className="text-[11px] font-bold text-[#0a0a0a]/50">{sortedStores.length}/{report.stores.length}곳</span>
+        </div>
       )}
 
       {/* 지점별 표 — 전 컬럼 정렬 */}
@@ -208,6 +245,9 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
             </tr>
           </thead>
           <tbody>
+            {sortedStores.length === 0 && (
+              <tr><td colSpan={9} className="px-3 py-8 text-center text-slate-400">조건에 맞는 지점이 없습니다</td></tr>
+            )}
             {sortedStores.map((s) => {
               const canExpand = !!s.decomposition;
               const isOpen = expanded === s.store;
@@ -224,7 +264,7 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
                       {s.unmatchedPct >= 5 && <span className="ml-1 border border-amber-500 px-1 text-[9px] font-extrabold text-amber-700" title="면적 미매칭 매출 비중 — 일평당 계산에서 제외">미매칭 {s.unmatchedPct}%</span>}
                     </td>
                     <td className="px-2 py-1.5 text-center">
-                      <span className={`border-[1.5px] border-[#0a0a0a] px-1 py-0 text-[9px] font-extrabold ${s.kind === "new" ? "bg-cyan-300" : s.kind === "closed" ? "bg-rose-200" : "bg-white"}`}>{KIND_LABEL[s.kind]}</span>
+                      <span className={`border-[1.5px] border-[#0a0a0a] px-1 py-0 text-[9px] font-extrabold ${s.kind === "new" ? "bg-violet-200" : s.kind === "closed" ? "bg-rose-200" : "bg-white"}`}>{KIND_LABEL[s.kind]}</span>
                     </td>
                     <td className="px-2 py-1.5 text-right font-mono text-slate-600 whitespace-nowrap">{s.areaPrev.toLocaleString()}→{s.areaCur.toLocaleString()}</td>
                     <td className="px-2 py-1.5 text-right font-mono" style={{ color: s.areaDelta > 0 ? "#0d9e6e" : s.areaDelta < 0 ? "#e53e3e" : "#94a3b8" }}>{s.areaDelta > 0 ? "+" : ""}{s.areaDelta.toLocaleString()}</td>
@@ -340,9 +380,9 @@ function Kpi({ title, cur, prev, pct, sub, highlight }: { title: string; cur: st
 
 function Waterfall({ g }: { g: ReturnType<typeof regroup> }) {
   const parts = [
-    { label: "신규출점(평수증가 포함)", v: g.newExpand, color: "#22d3ee" },
-    { label: "기존점 매출", v: g.existingSales, color: "#facc15" },
-    ...(g.closed ? [{ label: "퇴점", v: g.closed, color: "#fda4af" }] : []),
+    { label: "신규출점(평수증가 포함)", v: g.newExpand, color: LIFESTYLE_COLORS.newExpand },
+    { label: "기존점 매출", v: g.existingSales, color: LIFESTYLE_COLORS.existing },
+    ...(g.closed ? [{ label: "퇴점", v: g.closed, color: LIFESTYLE_COLORS.closed }] : []),
   ];
   const max = Math.max(1, ...parts.map((p) => Math.abs(p.v)));
   return (
@@ -363,115 +403,42 @@ function Waterfall({ g }: { g: ReturnType<typeof regroup> }) {
   );
 }
 
-// ── 단독 HTML 내보내기 (자체 완결 · 임원 보고/공유용, 표는 클릭 정렬 지원) ──
-function buildStandaloneHtml(r: LifestyleReport): string {
-  const t = r.totals, d = r.decomposition, g = regroup(d);
-  const rowsData = r.stores.map((s) => ({
-    store: s.store, kind: s.kind, kindRank: KIND_RANK[s.kind],
-    areaCur: s.areaCur, areaPrev: s.areaPrev, areaDelta: s.areaDelta,
-    dppCur: s.dppCur, dppPrev: s.dppPrev, dppGrowthPct: s.dppGrowthPct,
-    salesCur: s.salesCur, areaEffect: s.areaEffect, effEffect: s.effEffect,
-  }));
-  const bars = [
-    ["신규출점(평수증가 포함)", g.newExpand, "#22d3ee"], ["기존점 매출", g.existingSales, "#facc15"],
-    ...(g.closed ? [["퇴점", g.closed, "#fda4af"]] : []),
-  ] as [string, number, string][];
-  const bmax = Math.max(1, ...bars.map((b) => Math.abs(b[1])));
-  const barHtml = bars.map(([l, v, c]) => `
-    <div class="bar"><span class="bl">${l}</span><div class="bt"><i style="width:${(Math.abs(v) / bmax) * 100}%;background:${c}"></i></div><span class="bv">${eokS(v)}억</span></div>`).join("");
-
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>라이프스타일 실적 리포트 ${esc(r.curLabel)}</title>
-<style>
-*{box-sizing:border-box} body{margin:0;background:#FAF7EC;color:#0a0a0a;font-family:-apple-system,'Malgun Gothic',sans-serif;padding:28px;font-size:13px}
-.wrap{max-width:980px;margin:0 auto}
-h1{font-size:20px;margin:0 0 2px} .sub{color:#0a0a0a99;font-weight:700;font-size:12px;margin:0 0 18px}
-.callout{border:3px solid #0a0a0a;background:#fef9c3;padding:16px;box-shadow:5px 5px 0 #0a0a0a;margin-bottom:18px}
-.callout .h{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.08em;color:#0a0a0a99}
-.callout p{margin:6px 0 0;font-size:14px;font-weight:700;line-height:1.5} .hl{background:#fde047;padding:0 3px}
-.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}
-.kpi{border:2px solid #0a0a0a;background:#fff;padding:12px 14px;box-shadow:3px 3px 0 #0a0a0a}
-.kpi .t{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.1em;color:#0a0a0a99}
-.kpi .v{font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;margin:4px 0 2px}
-.kpi .p{font-size:11px;font-weight:700;color:#0a0a0a88}
-.panel{border:2px solid #0a0a0a;background:#fff;padding:14px;box-shadow:3px 3px 0 #0a0a0a;margin-bottom:18px}
-.panel .h{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#0a0a0a99;margin-bottom:10px}
-.bar{display:flex;align-items:center;gap:8px;margin:6px 0} .bl{width:150px;font-size:11px;font-weight:700;color:#0a0a0abb}
-.bt{position:relative;height:16px;flex:1;border:1.5px solid #0a0a0a;background:#fff} .bt i{position:absolute;left:0;top:0;bottom:0;display:block}
-.bv{width:80px;text-align:right;font-size:11.5px;font-weight:800;font-variant-numeric:tabular-nums}
-table{width:100%;border-collapse:collapse;border:2px solid #0a0a0a;background:#fff;font-size:12px}
-th{background:#0a0a0a;color:#fff;padding:7px 8px;text-align:right;font-weight:700;white-space:nowrap;cursor:pointer;user-select:none} th:first-child,th:nth-child(2){text-align:left}
-th:hover{background:#333}
-td{padding:5px 8px;border-bottom:1px solid #eee;font-variant-numeric:tabular-nums} td.l{text-align:left} td.c{text-align:center} td.r{text-align:right;font-family:ui-monospace,monospace}
-.up{color:#0d9e6e} .dn{color:#e53e3e} tr.dim{opacity:.55}
-.tag{border:1.5px solid #0a0a0a;padding:0 4px;font-size:9px;font-weight:800} .tag.new{background:#a5f3fc} .tag.closed{background:#fecdd3}
-.foot{color:#0a0a0a88;font-size:10px;margin-top:12px;line-height:1.5}
-@media print{body{background:#fff}}
-</style></head><body><div class="wrap">
-<h1>라이프스타일 부문 실적 리포트 · ${r.scope === "month" ? "당월" : "누적"}</h1>
-<p class="sub">${esc(r.prevLabel)} → ${esc(r.curLabel)} · ${esc(r.periodNote)} · 일평당매출 = 매출 ÷ (면적 × ${esc(r.dayNoun)})</p>
-<div class="callout"><div class="h">성장의 질 — 신규출점(평수증가) vs 기존점 매출</div>
-<p>매출 <b>${headline(t).delta}</b>(${pctS(t.salesGrowthPct)}) ${headline(t).verb} — 신규출점(평수증가 포함) <b>${eokS(g.newExpand)}억</b> · <span class="hl">기존점 매출 ${eokS(g.existingSales)}억</span>${g.closed ? ` · 퇴점 ${eokS(g.closed)}억` : ""}.</p>
-<p>기존점(${d.existingCount - d.areaUnknownCount}곳) 동일면적 매출 <b>${pctS(d.existingDppGrowthPct)}</b> ${d.existingDppGrowthPct >= 0 ? "성장 — 면적 확대와 무관한 순수 매출 성장." : "감소 — 면적과 무관하게 좌판효율이 떨어짐."}${g.existingSales > 0 && t.salesDelta > 0 ? ` 전체 증가의 ${Math.round((g.existingSales / t.salesDelta) * 100)}%가 기존점 매출 기여.` : ""}</p></div>
-<div class="kpis">
-<div class="kpi"><div class="t">매출</div><div class="v">${eok(t.salesCur)}억</div><div class="p">전년 ${eok(t.salesPrev)}억 (${pctS(t.salesGrowthPct)})</div></div>
-<div class="kpi"><div class="t">전용면적</div><div class="v">${t.areaCur.toLocaleString()}평</div><div class="p">전년 ${t.areaPrev.toLocaleString()}평 (${pctS(t.areaGrowthPct)})</div></div>
-<div class="kpi"><div class="t">일평당매출 (원/평·일)</div><div class="v">${won(t.dppCur)}</div><div class="p">전년 ${won(t.dppPrev)} (${pctS(t.dppGrowthPct)})</div></div>
-</div>
-<div class="panel"><div class="h">매출 증감 분해 (총 ${eokS(g.total)}억)</div>${barHtml}</div>
-<table id="tbl"><thead><tr>
-<th data-k="store" data-t="s">지점</th><th data-k="kindRank" data-t="n">구분</th>
-<th data-k="areaCur" data-t="n">면적(전→당)</th><th data-k="areaDelta" data-t="n">면적증감</th>
-<th data-k="dppCur" data-t="n">일평당(전→당)</th><th data-k="dppGrowthPct" data-t="n">일평당증감</th>
-<th data-k="salesCur" data-t="n">매출(백만)</th><th data-k="areaEffect" data-t="n">평수증가효과</th><th data-k="effEffect" data-t="n">기존점매출</th>
-</tr></thead><tbody></tbody></table>
-<p class="foot">평수증가효과 = (당기−전기 면적) × 평균 평당매출(→ 신규출점으로 합산) · 기존점매출 = 평균 면적 × (당기−전기 평당매출). 대칭(Shapley) 분해로 합은 매출 증감과 일치. 신규점·평수증가는 모두 신규출점으로 집계. 헤더 클릭 = 정렬(오름/내림).<br>생성: ${new Date().toLocaleString("ko-KR")} · lifestyle 대시보드</p>
-</div>
-<script>
-var DATA=${JSON.stringify(rowsData)};
-var KL={existing:"기존",new:"신규",closed:"퇴점"};
-var won=function(n){return Math.round(n).toLocaleString("ko-KR")};
-var mil=function(n){return Math.round(n/1e6).toLocaleString("ko-KR")};
-var pctS=function(n){return (n>=0?"+":"")+n+"%"};
-var sk="salesCur",sd=-1;
-function render(){
-  var rows=DATA.slice().sort(function(a,b){
-    if(sk==="store")return a.store.localeCompare(b.store,"ko")*sd;
-    return (a[sk]-b[sk])*sd;
-  });
-  var h="";
-  rows.forEach(function(s){
-    var ad=s.areaDelta, adc=ad>0?"up":ad<0?"dn":"";
-    var dg=s.kind==="new"?"신규":pctS(s.dppGrowthPct);
-    var dgc=s.kind==="new"?"":s.dppGrowthPct>=0?"up":"dn";
-    var ef=s.kind==="existing"?mil(s.effEffect):"—";
-    var efc=s.kind==="existing"?(s.effEffect>=0?"up":"dn"):"";
-    h+='<tr class="'+(s.kind==="closed"?"dim":"")+'">'
-      +'<td class="l"><b>'+s.store+'</b></td>'
-      +'<td class="c"><span class="tag '+s.kind+'">'+KL[s.kind]+'</span></td>'
-      +'<td class="r">'+s.areaPrev.toLocaleString()+"→"+s.areaCur.toLocaleString()+'</td>'
-      +'<td class="r '+adc+'">'+(ad>0?"+":"")+ad.toLocaleString()+'</td>'
-      +'<td class="r">'+won(s.dppPrev)+"→"+won(s.dppCur)+'</td>'
-      +'<td class="r '+dgc+'"><b>'+dg+'</b></td>'
-      +'<td class="r"><b>'+mil(s.salesCur)+'</b></td>'
-      +'<td class="r">'+(s.kind==="existing"?mil(s.areaEffect):"—")+'</td>'
-      +'<td class="r '+efc+'">'+ef+'</td></tr>';
-  });
-  document.querySelector("#tbl tbody").innerHTML=h;
-}
-document.querySelectorAll("#tbl th").forEach(function(th){
-  th.addEventListener("click",function(){
-    var k=th.getAttribute("data-k");
-    if(sk===k)sd=-sd; else {sk=k; sd=(k==="store"?1:-1);}
-    render();
-  });
-});
-render();
-</script>
-</body></html>`;
-}
-
-function esc(s: string): string {
-  return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c] as string));
+/** U6 월별 추이 — 전년(회색)·당년(검정) 매출 막대 + 아래 일평당 전년비. 월별 이력 테이블 기준. */
+function TrendChart({ t }: { t: LifestyleTrend }) {
+  const max = Math.max(1, ...t.months.map((m) => Math.max(m.s1 ?? 0, m.s0 ?? 0)));
+  const yoy = (m: LifestyleTrend["months"][number]) =>
+    m.dpp1 != null && m.dpp0 ? Math.round(((m.dpp1 - m.dpp0) / m.dpp0) * 1000) / 10 : null;
+  return (
+    <div className="border-[2px] border-[#0a0a0a] bg-white p-4 shadow-[3px_3px_0_0_#0a0a0a]">
+      <p className="mb-3 text-[11px] font-extrabold uppercase tracking-wider text-[#0a0a0a]/65">
+        월별 매출 추이 — {t.prevYear} vs {t.year} <span className="normal-case font-bold text-[#0a0a0a]/45">(월별 이력 기준)</span>
+      </p>
+      <div className="grid h-36 grid-cols-12 items-end gap-1 border-b-[2px] border-[#0a0a0a] px-0.5">
+        {t.months.map((m) => (
+          <div key={m.m} className="flex h-full items-end gap-[2px]"
+            title={`${m.m}월 · 전년 ${m.s0 == null ? "-" : `${eok(m.s0)}억`} / 당년 ${m.s1 == null ? "-" : `${eok(m.s1)}억`}`}>
+            <div className="flex-1 bg-slate-300" style={{ height: `${((m.s0 ?? 0) / max) * 100}%` }} />
+            <div className="flex-1 bg-[#0a0a0a]" style={{ height: `${((m.s1 ?? 0) / max) * 100}%` }} />
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-12 gap-1 px-0.5 pt-1 text-center text-[10px] font-bold text-[#0a0a0a]/55">
+        {t.months.map((m) => {
+          const y = yoy(m);
+          return (
+            <div key={m.m}>
+              {m.m}월
+              <span className="block font-mono tabular-nums" style={{ color: y == null ? "#94a3b8" : y >= 0 ? "#0d9e6e" : "#e53e3e" }}>
+                {y == null ? "—" : pctS(y)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <p className="mt-1.5 text-[10.5px] font-bold text-[#0a0a0a]/50">
+        <span className="mr-1 inline-block h-2.5 w-2.5 border border-[#0a0a0a] bg-slate-300 align-[-1px]" />전년
+        <span className="ml-3 mr-1 inline-block h-2.5 w-2.5 border border-[#0a0a0a] bg-[#0a0a0a] align-[-1px]" />당년 · 아래 숫자 = 일평당매출 전년비
+      </p>
+    </div>
+  );
 }

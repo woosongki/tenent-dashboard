@@ -2,7 +2,7 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
 import { cumDays as cumDaysOf, daysInMonth, prevYearYm } from "./periods";
-import { computeLifestyleReport, isModernHouse, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
+import { computeLifestyleReport, computeLifestyleTrend, isModernHouse, type LifestyleTrend, type TrendRow, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
 
 // 라이프스타일 부문 실적 리포트 — "면적 늘어서 오른 것 아니냐" 도전에 답하기 위한 성장 분해.
 //
@@ -17,7 +17,7 @@ import { computeLifestyleReport, isModernHouse, type LifestyleInput, type Lifest
 // 라이프스타일 = division "기타"(displayDivision: 기타→라이프스타일). '그외' 브랜드는 제외.
 
 // 타입·계산은 lifestyleReportCore.ts (순수 함수, 테스트 대상). 기존 import 경로 유지를 위해 재수출.
-export type { LifestyleReport, LifestyleScope, LifestyleStoreLine, LifestyleBrandLine, StoreKind } from "./lifestyleReportCore";
+export type { LifestyleReport, LifestyleScope, LifestyleStoreLine, LifestyleBrandLine, LifestyleTrend, StoreKind } from "./lifestyleReportCore";
 const LIFESTYLE_DIVISION = "기타";
 type Loaded = LifestyleInput;
 
@@ -88,4 +88,36 @@ export async function getLifestyleReport(scope: LifestyleScope): Promise<Lifesty
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
   return { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
+}
+
+/** 월별 추이 (U6) — 월별 이력 테이블의 최신 연도 vs 전년. 전체/모던하우스 제외. 이력 없으면 null. */
+export interface LifestyleTrendPair { all: LifestyleTrend; exModern: LifestyleTrend }
+
+export async function getLifestyleTrend(): Promise<LifestyleTrendPair | null> {
+  const sb = createServiceClient();
+  const { data: latest } = await sb.from("sales_offline_monthly_hist").select("ym").order("ym", { ascending: false }).limit(1);
+  const latestYm = latest?.[0]?.ym as string | undefined;
+  if (!latestYm) return null;
+  const year = latestYm.slice(0, 4), prevYear = String(Number(year) - 1);
+  const rows: TrendRow[] = [];
+  let from = 0; const PAGE = 1000;
+  for (;;) {
+    const { data, error } = await sb.from("sales_offline_monthly_hist")
+      .select("brand, ym, sales, area_raw")
+      .eq("division", LIFESTYLE_DIVISION).in("year", [year, prevYear])
+      .order("id", { ascending: true }).range(from, from + PAGE - 1);
+    if (error) throw new Error(`lifestyleTrend: ${error.message}`);
+    const batch = (data ?? []) as { brand: string; ym: string; sales: number; area_raw: number }[];
+    for (const r of batch) {
+      if (isOthersBrand(r.brand)) continue;
+      rows.push({ brand: r.brand, ym: r.ym, sales: Number(r.sales) || 0, areaDays: Number(r.area_raw) || 0 });
+    }
+    if (batch.length < PAGE) break;
+    from += PAGE;
+  }
+  if (rows.length === 0) return null;
+  return {
+    all: computeLifestyleTrend(rows, year, prevYear),
+    exModern: computeLifestyleTrend(rows, year, prevYear, isModernHouse),
+  };
 }
