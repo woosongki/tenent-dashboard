@@ -24,6 +24,13 @@ function regroup(d: LifestyleReport["decomposition"]) {
   };
 }
 
+/** 콜아웃 첫 문장 (U1) — 매출이 줄었는데 "증가 중"이라 쓰지 않도록 방향별 문구. */
+function headline(t: LifestyleReport["totals"]): { verb: string; delta: string } {
+  if (t.salesDelta > 0) return { verb: "증가", delta: `${eokS(t.salesDelta)}억` };
+  if (t.salesDelta < 0) return { verb: "감소", delta: `${eok(-t.salesDelta)}억` };
+  return { verb: "변동 없음", delta: "0억" };
+}
+
 type SortKey = "store" | "kind" | "areaCur" | "areaDelta" | "dppCur" | "dppGrowthPct" | "salesCur" | "areaEffect" | "effEffect";
 
 export default function LifestyleReportTab({ month, cum }: { month: LifestyleReport | null; cum: LifestyleReport | null }) {
@@ -64,6 +71,8 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
   }
   const { totals: t, decomposition: d } = report;
   const g = regroup(d);
+  const h = headline(t);
+  const unmatchedShare = t.salesCur > 0 ? Math.round((t.unmatchedCur / t.salesCur) * 1000) / 10 : 0;
 
   function toggle(k: SortKey) {
     if (sortKey === k) setDir((x) => (x === "asc" ? "desc" : "asc"));
@@ -106,13 +115,14 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       <div className="border-[3px] border-[#0a0a0a] bg-yellow-100 p-4 shadow-[4px_4px_0_0_#0a0a0a]">
         <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0a0a0a]/70">성장의 질 — 신규출점(평수증가) vs 기존점 매출</p>
         <p className="mt-1.5 text-[13.5px] font-bold text-[#0a0a0a] leading-relaxed">
-          매출 <b>{eokS(t.salesDelta)}억</b>({pctS(t.salesGrowthPct)}) 증가 중 —
+          매출 <b>{h.delta}</b>({pctS(t.salesGrowthPct)}) {h.verb} —
           신규출점(평수증가 포함) <b>{eokS(g.newExpand)}억</b> ·{" "}
           <span className="bg-yellow-300 px-1">기존점 매출 {eokS(g.existingSales)}억</span>
           {g.closed ? ` · 퇴점 ${eokS(g.closed)}억` : ""}.
         </p>
         <p className="mt-1.5 text-[12px] font-medium text-[#0a0a0a]/75">
-          기존점({d.existingCount}곳) 동일면적 매출 <b>{pctS(d.existingDppGrowthPct)}</b> 성장 — 면적 확대와 무관한 순수 매출 성장.
+          기존점({d.existingCount - d.areaUnknownCount}곳) 동일면적 매출 <b>{pctS(d.existingDppGrowthPct)}</b>{" "}
+          {d.existingDppGrowthPct >= 0 ? "성장 — 면적 확대와 무관한 순수 매출 성장." : "감소 — 면적과 무관하게 좌판효율이 떨어짐."}
           {g.existingSales > 0 && t.salesDelta > 0 && ` 전체 증가의 ${Math.round((g.existingSales / t.salesDelta) * 100)}%가 기존점 매출 기여.`}
         </p>
       </div>
@@ -123,6 +133,18 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
         <Kpi title="전용면적" cur={`${t.areaCur.toLocaleString()}평`} prev={`${t.areaPrev.toLocaleString()}평`} pct={t.areaGrowthPct} sub={`${t.areaDelta >= 0 ? "+" : ""}${t.areaDelta.toLocaleString()}평`} />
         <Kpi title="일평당매출 (원/평·일)" cur={won(t.dppCur)} prev={won(t.dppPrev)} pct={t.dppGrowthPct} highlight />
       </div>
+
+      {/* 데이터 품질 안내 (D3·D4) — 해당될 때만 */}
+      {(unmatchedShare >= 0.5 || d.areaUnknownCount > 0) && (
+        <div className="border-[2px] border-amber-500 bg-amber-50 px-3 py-2 text-[11.5px] font-bold text-amber-900">
+          {unmatchedShare >= 0.5 && (
+            <p>⚠ 면적이 매칭되지 않은 매출 {eok(t.unmatchedCur)}억({unmatchedShare}%)은 일평당매출 계산에서 제외했습니다. 증감은 기존점 매출에 포함됩니다.</p>
+          )}
+          {d.areaUnknownCount > 0 && (
+            <p>⚠ 면적이 확인되지 않은 기존점 {d.areaUnknownCount}곳은 면적/효율 분해 없이 증감 전체를 기존점 매출로 집계했습니다(표의 ‘면적?’ 표시).</p>
+          )}
+        </div>
+      )}
 
       {/* 성장 분해 막대 (3버킷) */}
       <Waterfall g={g} />
@@ -158,6 +180,8 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
                     <td className="px-3 py-1.5 font-bold text-[#0a0a0a] whitespace-nowrap">
                       {canExpand && <span className="mr-1 text-[10px] text-[#0a0a0a]/60">{isOpen ? "▾" : "▸"}</span>}
                       {s.store}
+                      {s.areaUnknown && <span className="ml-1 border border-amber-500 px-1 text-[9px] font-extrabold text-amber-700" title="면적 미확인 — 면적/효율 분해 불가">면적?</span>}
+                      {s.unmatchedPct >= 5 && <span className="ml-1 border border-amber-500 px-1 text-[9px] font-extrabold text-amber-700" title="면적 미매칭 매출 비중 — 일평당 계산에서 제외">미매칭 {s.unmatchedPct}%</span>}
                     </td>
                     <td className="px-2 py-1.5 text-center">
                       <span className={`border-[1.5px] border-[#0a0a0a] px-1 py-0 text-[9px] font-extrabold ${s.kind === "new" ? "bg-cyan-300" : s.kind === "closed" ? "bg-rose-200" : "bg-white"}`}>{KIND_LABEL[s.kind]}</span>
@@ -185,7 +209,7 @@ export default function LifestyleReportTab({ month, cum }: { month: LifestyleRep
       </div>
       <p className="text-[10px] font-medium text-[#0a0a0a]/55">
         평수증가효과 = (당기−전기 면적) × 평균 평당매출(→ 신규출점으로 합산) · 기존점매출 = 평균 면적 × (당기−전기 평당매출).
-        대칭(Shapley) 분해라 합은 정확히 매출 증감과 일치. 신규점·평수증가은 모두 신규출점으로 집계. 금액 단위: 억/백만.
+        대칭(Shapley) 분해라 합은 정확히 매출 증감과 일치. 신규점·평수증가는 모두 신규출점으로 집계. 금액 단위: 억/백만.
       </p>
     </div>
   );
@@ -297,8 +321,8 @@ td{padding:5px 8px;border-bottom:1px solid #eee;font-variant-numeric:tabular-num
 <h1>라이프스타일 부문 실적 리포트 · ${r.scope === "month" ? "당월" : "누적"}</h1>
 <p class="sub">${esc(r.prevLabel)} → ${esc(r.curLabel)} · ${esc(r.periodNote)} · 일평당매출 = 매출 ÷ (면적 × ${esc(r.dayNoun)})</p>
 <div class="callout"><div class="h">성장의 질 — 신규출점(평수증가) vs 기존점 매출</div>
-<p>매출 <b>${eokS(t.salesDelta)}억</b>(${pctS(t.salesGrowthPct)}) 증가 중 — 신규출점(평수증가 포함) <b>${eokS(g.newExpand)}억</b> · <span class="hl">기존점 매출 ${eokS(g.existingSales)}억</span>${g.closed ? ` · 퇴점 ${eokS(g.closed)}억` : ""}.</p>
-<p>기존점(${d.existingCount}곳) 동일면적 매출 <b>${pctS(d.existingDppGrowthPct)}</b> 성장 — 면적 확대와 무관한 순수 매출 성장.${g.existingSales > 0 && t.salesDelta > 0 ? ` 전체 증가의 ${Math.round((g.existingSales / t.salesDelta) * 100)}%가 기존점 매출 기여.` : ""}</p></div>
+<p>매출 <b>${headline(t).delta}</b>(${pctS(t.salesGrowthPct)}) ${headline(t).verb} — 신규출점(평수증가 포함) <b>${eokS(g.newExpand)}억</b> · <span class="hl">기존점 매출 ${eokS(g.existingSales)}억</span>${g.closed ? ` · 퇴점 ${eokS(g.closed)}억` : ""}.</p>
+<p>기존점(${d.existingCount - d.areaUnknownCount}곳) 동일면적 매출 <b>${pctS(d.existingDppGrowthPct)}</b> ${d.existingDppGrowthPct >= 0 ? "성장 — 면적 확대와 무관한 순수 매출 성장." : "감소 — 면적과 무관하게 좌판효율이 떨어짐."}${g.existingSales > 0 && t.salesDelta > 0 ? ` 전체 증가의 ${Math.round((g.existingSales / t.salesDelta) * 100)}%가 기존점 매출 기여.` : ""}</p></div>
 <div class="kpis">
 <div class="kpi"><div class="t">매출</div><div class="v">${eok(t.salesCur)}억</div><div class="p">전년 ${eok(t.salesPrev)}억 (${pctS(t.salesGrowthPct)})</div></div>
 <div class="kpi"><div class="t">전용면적</div><div class="v">${t.areaCur.toLocaleString()}평</div><div class="p">전년 ${t.areaPrev.toLocaleString()}평 (${pctS(t.areaGrowthPct)})</div></div>
@@ -311,7 +335,7 @@ td{padding:5px 8px;border-bottom:1px solid #eee;font-variant-numeric:tabular-num
 <th data-k="dppCur" data-t="n">일평당(전→당)</th><th data-k="dppGrowthPct" data-t="n">일평당증감</th>
 <th data-k="salesCur" data-t="n">매출(백만)</th><th data-k="areaEffect" data-t="n">평수증가효과</th><th data-k="effEffect" data-t="n">기존점매출</th>
 </tr></thead><tbody></tbody></table>
-<p class="foot">평수증가효과 = (당기−전기 면적) × 평균 평당매출(→ 신규출점으로 합산) · 기존점매출 = 평균 면적 × (당기−전기 평당매출). 대칭(Shapley) 분해로 합은 매출 증감과 일치. 신규점·평수증가은 모두 신규출점으로 집계. 헤더 클릭 = 정렬(오름/내림).<br>생성: ${new Date().toLocaleString("ko-KR")} · lifestyle 대시보드</p>
+<p class="foot">평수증가효과 = (당기−전기 면적) × 평균 평당매출(→ 신규출점으로 합산) · 기존점매출 = 평균 면적 × (당기−전기 평당매출). 대칭(Shapley) 분해로 합은 매출 증감과 일치. 신규점·평수증가는 모두 신규출점으로 집계. 헤더 클릭 = 정렬(오름/내림).<br>생성: ${new Date().toLocaleString("ko-KR")} · lifestyle 대시보드</p>
 </div>
 <script>
 var DATA=${JSON.stringify(rowsData)};

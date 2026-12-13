@@ -1,0 +1,219 @@
+// 라이프스타일 리포트 계산 코어 — 순수 함수(DB·server-only 의존 없음, 테스트 대상).
+// 로딩(DB 조회·기간 결정)은 lifestyleReport.ts, 계산은 여기.
+//
+// 성장 분해 불변식: 신규출점 + 평수증가효과 + 기존점매출 + 퇴점 = 당기매출 − 전기매출 (정확히).
+//
+// 지점 분류 (D3, 2026-12 수정)
+//   · 신규: 전기 매출 없음, 당기 매출 있음
+//   · 퇴점: 당기 매출 없음, 전기 매출 있음
+//   · 기존: 양쪽 매출 있음. 양쪽 면적이 모두 확인되면 대칭(Shapley) 분해로 면적/효율 효과를 가르고,
+//           면적이 한쪽이라도 0이면 '면적 미확인'으로 표시하고 증감 전체를 기존점 매출로 둔다.
+//     예전엔 면적 0인 기존 지점을 '신규'로 분류해 당기 매출 전체를 신규출점으로 잡고
+//     전기 매출은 어디에도 빼지 않아 분해 합이 실제 증감과 맞지 않았다.
+//
+// 면적 미매칭 매출 (D4)
+//   업로드 때 평당 시트와 매칭 안 된 브랜드는 면적 0으로 저장된다. 그 매출을 일평당 분자에 넣으면
+//   일평당매출이 부풀려지므로, 일평당·면적효과 계산은 면적이 있는 행(매칭 매출)만으로 하고,
+//   미매칭 매출의 증감은 기존점 매출로 둔다(합 불변식 유지).
+
+import { decomposeSymmetric } from "./decompose";
+import { computeDecomposition, type Decomposition } from "./diagnose";
+import type { OffRank, OffSub } from "./queries";
+
+export type LifestyleScope = "month" | "cum";
+export type StoreKind = "existing" | "new" | "closed";
+
+/** 정규화 입력 행: 면적은 평(area). p = 기간 키(당기 cur / 전기 prev). */
+export interface NRow { brand: string; store: string; sales: number; area: number; p: string }
+
+export interface LifestyleInput {
+  scope: LifestyleScope;
+  cur: string; prev: string; rows: NRow[];
+  daysCur: number; daysPrev: number;
+  curLabel: string; prevLabel: string; days: number; dayNoun: string; periodNote: string;
+}
+
+export interface LifestyleStoreLine {
+  store: string;
+  kind: StoreKind;
+  /** 기존점인데 당기·전기 중 면적이 0 → 면적/효율 분해 불가 (D3) */
+  areaUnknown: boolean;
+  /** 당기 매출 중 면적 미매칭 비중(%) — 일평당 계산에서 제외된 몫 (D4) */
+  unmatchedPct: number;
+  areaCur: number; areaPrev: number; areaDelta: number;       // 평
+  dppCur: number; dppPrev: number; dppGrowthPct: number;      // 일평당매출(원/평·일, 매칭 매출 기준)
+  salesCur: number; salesPrev: number; salesDelta: number;    // 원
+  salesGrowthPct: number;
+  areaEffect: number;   // 원 — 기존점 매출증감 중 면적 기여 (신규/퇴점/면적미확인=0)
+  effEffect: number;    // 원 — 기존점 매출증감 중 좌판효율 기여 (+ 미매칭 매출 증감)
+  /** 지점 내 브랜드 단위 매출증감분해 (신규/평수증가/기존/퇴점 + TOP5). 비교 대상 없으면 undefined. */
+  decomposition?: Decomposition;
+}
+
+export interface LifestyleReport {
+  scope: LifestyleScope;
+  curLabel: string; prevLabel: string; days: number; dayNoun: string;
+  /** 실제 집계 구간 설명 (U5) — 예: "12월 1~6일 누적 (월 중간)", "1~11월 누적" */
+  periodNote: string;
+  totals: {
+    salesCur: number; salesPrev: number; salesDelta: number; salesGrowthPct: number;
+    areaCur: number; areaPrev: number; areaDelta: number; areaGrowthPct: number;
+    dppCur: number; dppPrev: number; dppGrowthPct: number;
+    storeCur: number; storePrev: number;
+    /** 면적 미매칭 매출 (D4) — 일평당 계산에서 제외 */
+    unmatchedCur: number; unmatchedPrev: number;
+  };
+  decomposition: {
+    newStore: number; closedStore: number; existingArea: number; existingEff: number;
+    total: number;
+    existingSalesGrowthPct: number; existingDppGrowthPct: number; existingCount: number;
+    /** 면적 미확인 기존점 수 (D3) — 동일면적 성장률 계산에서 제외 */
+    areaUnknownCount: number;
+  };
+  stores: LifestyleStoreLine[];
+}
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+const pct1 = (num: number, den: number) => (den ? +((num / den) * 100).toFixed(1) : 0);
+const dppOf = (s: number, a: number, days: number) => (a > 0 && days > 0 ? s / (a * days) : 0);
+
+/** 당기(1)/전기(0) 집계: 매출 s, 매칭 매출 m(면적 있는 행), 면적 a */
+interface Agg { s1: number; s0: number; m1: number; m0: number; a1: number; a0: number }
+const emptyAgg = (): Agg => ({ s1: 0, s0: 0, m1: 0, m0: 0, a1: 0, a0: 0 });
+
+function addRow(e: Agg, r: NRow, cur: string, prev: string) {
+  if (r.p === cur) { e.s1 += r.sales; e.a1 += r.area; if (r.area > 0) e.m1 += r.sales; }
+  else if (r.p === prev) { e.s0 += r.sales; e.a0 += r.area; if (r.area > 0) e.m0 += r.sales; }
+}
+
+/**
+ * 한 단위(지점)의 분류·분해. 반환 효과의 합은 항상 s1 − s0.
+ * newEff/closedEff 는 각각 신규·퇴점 버킷 몫(신규/퇴점이 아니면 0).
+ */
+export function classifyAndSplit(e: Agg): {
+  kind: StoreKind | null; areaUnknown: boolean;
+  newEff: number; closedEff: number; areaEffect: number; effEffect: number;
+} {
+  const { s1, s0, m1, m0, a1, a0 } = e;
+  const delta = s1 - s0;
+  if (s1 <= 0 && s0 <= 0) return { kind: null, areaUnknown: false, newEff: 0, closedEff: 0, areaEffect: 0, effEffect: 0 };
+  if (s1 <= 0) return { kind: "closed", areaUnknown: false, newEff: 0, closedEff: delta, areaEffect: 0, effEffect: 0 };
+  if (s0 <= 0) return { kind: "new", areaUnknown: false, newEff: delta, closedEff: 0, areaEffect: 0, effEffect: 0 };
+  // 기존점
+  if (a1 > 0 && a0 > 0 && m1 > 0 && m0 > 0) {
+    const { areaEffect, effEffect } = decomposeSymmetric(m1, m0, a1, a0);   // 합 = m1 − m0
+    // 미매칭 매출 증감은 기존점 매출로 (합 불변식 유지)
+    return { kind: "existing", areaUnknown: false, newEff: 0, closedEff: 0, areaEffect, effEffect: effEffect + (s1 - m1) - (s0 - m0) };
+  }
+  return { kind: "existing", areaUnknown: true, newEff: 0, closedEff: 0, areaEffect: 0, effEffect: delta };
+}
+
+/** 라이프스타일 리포트 계산 (순수). excludeBrand 가 주어지면 그 브랜드 행을 빼고 계산. */
+export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand: string) => boolean): LifestyleReport {
+  const { cur, prev, daysCur: dc, daysPrev: dp } = L;
+  const rows = excludeBrand ? L.rows.filter((r) => !excludeBrand(r.brand)) : L.rows;
+
+  const byStore = new Map<string, Agg>();
+  const byStoreBrand = new Map<string, Map<string, Agg>>();
+  for (const r of rows) {
+    const e = byStore.get(r.store) ?? emptyAgg();
+    addRow(e, r, cur, prev);
+    byStore.set(r.store, e);
+    let bm = byStoreBrand.get(r.store);
+    if (!bm) { bm = new Map(); byStoreBrand.set(r.store, bm); }
+    const be = bm.get(r.brand) ?? emptyAgg();
+    addRow(be, r, cur, prev);
+    bm.set(r.brand, be);
+  }
+
+  const stores: LifestyleStoreLine[] = [];
+  let newStore = 0, closedStore = 0, existingArea = 0, existingEff = 0;
+  let exM1 = 0, exM0 = 0, exA1 = 0, exA0 = 0, existingCount = 0, areaUnknownCount = 0;
+
+  for (const [store, e] of byStore) {
+    const c = classifyAndSplit(e);
+    if (!c.kind) continue;
+    newStore += c.newEff; closedStore += c.closedEff;
+    existingArea += c.areaEffect; existingEff += c.effEffect;
+    if (c.kind === "existing") {
+      existingCount++;
+      if (c.areaUnknown) areaUnknownCount++;
+      else { exM1 += e.m1; exM0 += e.m0; exA1 += e.a1; exA0 += e.a0; }
+    }
+
+    const dppCur = dppOf(e.m1, e.a1, dc);
+    const dppPrev = dppOf(e.m0, e.a0, dp);
+
+    // 브랜드 단위 매출증감분해 — 지점 행 펼침 시 워터폴/TOP5 렌더 입력.
+    const brandMap = byStoreBrand.get(store);
+    let decomposition: Decomposition | undefined;
+    if (brandMap && brandMap.size > 0) {
+      const bySub: OffSub[] = [];
+      for (const [brand, ba] of brandMap) {
+        const bDppCur = Math.round(dppOf(ba.m1, ba.a1, dc));
+        const bDppPrev = Math.round(dppOf(ba.m0, ba.a0, dp));
+        bySub.push({
+          key: brand, s: ba.s1, ps: ba.s0, g: 0, pg: 0,
+          growthS: ba.s1 - ba.s0, growthPct: pct1(ba.s1 - ba.s0, ba.s0),
+          growthG: 0, growthGPct: 0,
+          area: round1(ba.a1), prevArea: round1(ba.a0),
+          dppSales: bDppCur, prevDppSales: bDppPrev, dppSalesGrowthPct: pct1(bDppCur - bDppPrev, bDppPrev),
+          storeCnt: 1, closed: ba.s1 <= 0 && ba.s0 > 0,
+        });
+      }
+      bySub.sort((a, b) => b.s - a.s);
+      const offRank: OffRank = {
+        key: store, s: e.s1, ps: e.s0, g: 0, pg: 0, gpm: 0, yoyPct: pct1(e.s1 - e.s0, e.s0),
+        subCount: bySub.filter((x) => x.s > 0).length,
+        dppSales: Math.round(dppCur), prevDppSales: Math.round(dppPrev), dppSalesGrowthPct: pct1(dppCur - dppPrev, dppPrev),
+        closed: c.kind === "closed", bySub,
+      };
+      decomposition = computeDecomposition(offRank);
+    }
+
+    stores.push({
+      store, kind: c.kind, areaUnknown: c.areaUnknown,
+      unmatchedPct: e.s1 > 0 ? pct1(e.s1 - e.m1, e.s1) : 0,
+      areaCur: round1(e.a1), areaPrev: round1(e.a0), areaDelta: round1(e.a1 - e.a0),
+      dppCur: Math.round(dppCur), dppPrev: Math.round(dppPrev), dppGrowthPct: pct1(dppCur - dppPrev, dppPrev),
+      salesCur: e.s1, salesPrev: e.s0, salesDelta: e.s1 - e.s0, salesGrowthPct: pct1(e.s1 - e.s0, e.s0),
+      areaEffect: Math.round(c.areaEffect), effEffect: Math.round(c.effEffect),
+      decomposition,
+    });
+  }
+  stores.sort((a, b) => b.salesCur - a.salesCur);
+
+  let sCur = 0, sPrev = 0, mCur = 0, mPrev = 0, aCur = 0, aPrev = 0;
+  for (const e of byStore.values()) { sCur += e.s1; sPrev += e.s0; mCur += e.m1; mPrev += e.m0; aCur += e.a1; aPrev += e.a0; }
+  const dppCur = dppOf(mCur, aCur, dc);
+  const dppPrev = dppOf(mPrev, aPrev, dp);
+  const exDppCur = dppOf(exM1, exA1, dc);
+  const exDppPrev = dppOf(exM0, exA0, dp);
+  const total = sCur - sPrev;
+
+  return {
+    scope: L.scope, curLabel: L.curLabel, prevLabel: L.prevLabel, days: L.days, dayNoun: L.dayNoun, periodNote: L.periodNote,
+    totals: {
+      salesCur: sCur, salesPrev: sPrev, salesDelta: total, salesGrowthPct: pct1(total, sPrev),
+      areaCur: round1(aCur), areaPrev: round1(aPrev), areaDelta: round1(aCur - aPrev), areaGrowthPct: pct1(aCur - aPrev, aPrev),
+      dppCur: Math.round(dppCur), dppPrev: Math.round(dppPrev), dppGrowthPct: pct1(dppCur - dppPrev, dppPrev),
+      storeCur: stores.filter((s) => s.kind !== "closed").length,
+      storePrev: stores.filter((s) => s.salesPrev > 0).length,
+      unmatchedCur: sCur - mCur, unmatchedPrev: sPrev - mPrev,
+    },
+    decomposition: {
+      // 반올림은 각 버킷을 반올림한 뒤 잔차를 기존점에 흡수 → 표시 합 = total 정확히 유지
+      ...roundBuckets({ newStore, closedStore, existingArea, existingEff }, total),
+      total,
+      existingSalesGrowthPct: pct1(exM1 - exM0, exM0),
+      existingDppGrowthPct: pct1(exDppCur - exDppPrev, exDppPrev),
+      existingCount, areaUnknownCount,
+    },
+    stores,
+  };
+}
+
+function roundBuckets(b: { newStore: number; closedStore: number; existingArea: number; existingEff: number }, total: number) {
+  const newStore = Math.round(b.newStore), closedStore = Math.round(b.closedStore), existingArea = Math.round(b.existingArea);
+  return { newStore, closedStore, existingArea, existingEff: total - newStore - closedStore - existingArea };
+}
