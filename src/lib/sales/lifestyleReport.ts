@@ -51,9 +51,11 @@ async function loadMonth(): Promise<Loaded | null> {
   const prev = prevYearYm(cur);
   const raw = (await fetchRaw("sales_offline_month", "ym", [cur, prev], true)).filter((r) => !isOthersBrand(r.brand));
   if (raw.length === 0) return null;
-  // 동일 일수 N — 당월 파일 days, 없으면 캘린더 말일. 당기·전기 공통.
-  const N = raw.find((r) => r.p === cur && r.days != null)?.days ?? daysInMonth(cur);
-  const rows: NRow[] = raw.map((r) => ({ brand: r.brand, store: r.store, sales: r.sales, area: r.area, p: r.p })); // area_raw=평
+  // 기간 일수 N = 당기 행 일수의 최댓값(파일 조회기간). 없으면 캘린더 말일. 당기·전기 공통 기본값.
+  // 행마다 영업일수가 다르면(2~6일 등) 그 행은 자기 일수로 평·일을 계산한다.
+  const curDays = raw.filter((r) => r.p === cur && r.days != null).map((r) => r.days as number);
+  const N = curDays.length ? Math.max(...curDays) : daysInMonth(cur);
+  const rows: NRow[] = raw.map((r) => ({ brand: r.brand, store: r.store, sales: r.sales, area: r.area, p: r.p, days: r.days })); // area_raw=평
   const monthNo = Number(cur.slice(5, 7));
   const periodNote = N < daysInMonth(cur) ? `${monthNo}월 1~${N}일 누적 (월 중간)` : `${monthNo}월 전체 (${N}일)`;
   return { scope: "month", cur, prev, rows, daysCur: N, daysPrev: N, curLabel: cur, prevLabel: prev, days: N, dayNoun: "영업일", periodNote };
@@ -123,18 +125,21 @@ async function attachWeekly(L: Loaded, pair: LifestyleReportPair): Promise<void>
   try {
     const sb = createServiceClient();
     let from = 0; const PAGE = 1000;
+    // 행별 영업일수(days) 컬럼은 2026-12-15 SQL 갱신분 — 아직 없으면 일수 없이 읽는다(기간 일수로 대체).
+    let cols = "snap_days, ym, brand, store, sales, area_raw, days";
     for (;;) {
       const { data, error } = await sb.from("sales_offline_month_snap")
-        .select("snap_days, ym, brand, store, sales, area_raw")
+        .select(cols)
         .eq("snap_ym", L.cur).eq("division", LIFESTYLE_DIVISION)
         .order("id", { ascending: true }).range(from, from + PAGE - 1);
+      if (error && cols.endsWith(", days") && /days/.test(error.message)) { cols = cols.replace(", days", ""); continue; }
       if (error) throw new Error(error.message);
-      const batch = (data ?? []) as { snap_days: number; ym: string; brand: string; store: string; sales: number; area_raw: number | string }[];
+      const batch = (data ?? []) as unknown as { snap_days: number; ym: string; brand: string; store: string; sales: number; area_raw: number | string; days?: number | null }[];
       for (const r of batch) {
         if (isOthersBrand(r.brand)) continue;
         const d = Number(r.snap_days);
         const arr = byDays.get(d) ?? [];
-        arr.push({ brand: r.brand, store: r.store, sales: Number(r.sales) || 0, area: Number(r.area_raw) || 0, p: r.ym });
+        arr.push({ brand: r.brand, store: r.store, sales: Number(r.sales) || 0, area: Number(r.area_raw) || 0, p: r.ym, days: r.days == null ? null : Number(r.days) });
         byDays.set(d, arr);
       }
       if (batch.length < PAGE) break;

@@ -20,7 +20,7 @@ export interface OfflineRow {
   division: string; cat: string; brand: string; store: string;
   period: string;                       // year('2026') 또는 ym('2026-06')
   sales: number; gp: number; area_raw: number; store_cnt: number;
-  days?: number;                        // 당월 파일 "N일누적" 파싱값. 미검출/누적파일=undefined
+  days?: number;                        // 당월: 행별 영업일수(평당 시트) → 없으면 파일 일수. 누적파일=undefined
 }
 export interface OnlineRow {
   division: string; cat: string; brand: string; store: string;
@@ -120,13 +120,51 @@ function normalizeBrand(name: string): string {
   return BRAND_NAME_ALIAS.get(t) ?? t;
 }
 
-// 평당(지점) 시트 → (지점|복종|브랜드) → {areaRaw, cnt}
-function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, { areaRaw: number; cnt: number }> {
-  const map = new Map<string, { areaRaw: number; cnt: number }>();
+// 평당(지점) 시트 → (지점|복종|브랜드) → {areaRaw, cnt, days}
+interface PyeongVal { areaRaw: number; cnt: number; days?: number }
+
+/**
+ * 평당 시트 열 위치를 머리행 이름으로 찾는다. 당월 파일은 "…전용면적, 영업일수, 일평당매출, 일평당이익, 매장수",
+ * 누적 파일은 영업일수 열이 없어 한 칸씩 당겨진다. 예전엔 고정 위치(11번째 열)를 매장수로 읽어
+ * 당월 파일에선 '일평당이익'이 매장수로 저장됐다. 못 찾으면 누적 레이아웃(면적 7, 매장수 10).
+ */
+function pyeongCols(rows: Grid, h: number): { area: number; days: number; cnt: number } {
+  for (let i = Math.max(0, h - 3); i <= h; i++) {
+    const r = (rows[i] ?? []).map((v) => (typeof v === "string" ? v.replace(/\s+/g, "") : v));
+    const area = r.indexOf("전용면적");
+    if (area >= 0) return { area, days: r.indexOf("영업일수"), cnt: r.indexOf("매장수") };
+  }
+  return { area: 7, days: -1, cnt: 10 };
+}
+
+/**
+ * 덧붙은 다른 조회 표의 시작(열이 밀린 행) — 보강(2026-12).
+ * 면적 시트에 덧붙은 표는 '결과' 행 없이 지점 중간부터 시작하고, 영업일수 열이 없어 한 칸씩 밀려 있다
+ * (매장수 위치가 비고 매출 위치엔 숫자). firstBlockEnd('결과' 재등장)만으론 그 앞부분이 통과해
+ * 같은 지점·브랜드 면적이 두 번 합산됐다(실사례: 고잔점 모던하우스 378.1평 → 756.2평).
+ * 오탐 방지: 후보 이후 데이터 행의 95% 이상이 같은 모양일 때만 경계로 인정.
+ */
+function shiftedBlockStart(rows: Grid, h: number, cntCol: number): number {
+  if (cntCol < 0) return rows.length;
+  const shifted = (r: Cell[] | undefined) => !!r && !!r[0] && r[cntCol] == null && typeof r[6] === "number";
+  for (let i = h + 1; i < rows.length; i++) {
+    if (!shifted(rows[i])) continue;
+    let data = 0, same = 0;
+    for (let j = i; j < rows.length; j++) { const r = rows[j]; if (!r || !r[0]) continue; data++; if (shifted(r)) same++; }
+    if (data > 0 && same / data >= 0.95) return i;
+    return rows.length;   // 중간에 섞인 예외 행 — 경계 아님
+  }
+  return rows.length;
+}
+
+function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, PyeongVal> {
+  const map = new Map<string, PyeongVal>();
   if (!ws) return map;
   const rows = toGrid(ws);
   const h = findHeader(rows, "플랜트");
-  const end = firstBlockEnd(rows, h);   // 아래에 덧붙은 다른 조회 표 무시 (D1)
+  const col = pyeongCols(rows, h);
+  // 아래에 덧붙은 다른 조회 표 무시 (D1 + 열 밀림 보강)
+  const end = Math.min(firstBlockEnd(rows, h), shiftedBlockStart(rows, h, col.cnt));
   for (let i = h + 1; i < end; i++) {
     const r = rows[i]; if (!r) continue;
     const store = r[1], cat = r[3], bcode = r[4], bname = r[5];
@@ -138,9 +176,12 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, { areaRaw: num
     const key = `${normalizeStore(String(store))}|${cat}|${normalizeBrand(String(bname))}`;
     const prev = map.get(key);
     // 동일 (store|cat|brand) 중복 시 합산 — ERP가 fit 세분 등으로 여러 행에 나눠 내리는 케이스.
-    const areaRaw = round2(Number(r[7] || 0) + (prev?.areaRaw ?? 0));
-    const cnt = Math.round(Number(r[10] || 0)) + (prev?.cnt ?? 0);
-    map.set(key, { areaRaw, cnt });
+    const areaRaw = round2(Number(r[col.area] || 0) + (prev?.areaRaw ?? 0));
+    const cnt = (col.cnt >= 0 ? Math.round(Number(r[col.cnt] || 0)) : 0) + (prev?.cnt ?? 0);
+    // 행별 영업일수(당월 파일) — 지점·브랜드마다 2~6일처럼 다를 수 있다. 중복 행이면 큰 값.
+    const d = col.days >= 0 ? Number(r[col.days]) : NaN;
+    const days = Number.isFinite(d) && d > 0 ? Math.max(Math.round(d), prev?.days ?? 0) : prev?.days;
+    map.set(key, { areaRaw, cnt, days });
   }
   return map;
 }
@@ -150,17 +191,17 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, { areaRaw: num
  * 매출비교=테넌트일반 / 평당=가정문화) 대비. (store|brand) 조합이 평당에서 단일 cat 이면
  * 그 area 를 사용하고, 여러 cat 에 걸치면 모호 → 폴백 미적용.
  */
-function pyeongByStoreBrand(pyeong: Map<string, { areaRaw: number; cnt: number }>): Map<string, { areaRaw: number; cnt: number } | null> {
-  const buckets = new Map<string, { areaRaw: number; cnt: number; cats: number }>();
+function pyeongByStoreBrand(pyeong: Map<string, PyeongVal>): Map<string, PyeongVal | null> {
+  const buckets = new Map<string, { areaRaw: number; cnt: number; days?: number; cats: number }>();
   for (const [k, v] of pyeong) {
     const [store, , brand] = k.split("|");
     const sb = `${store}|${brand}`;
     const b = buckets.get(sb);
     if (b) { b.areaRaw += v.areaRaw; b.cnt += v.cnt; b.cats++; }
-    else buckets.set(sb, { areaRaw: v.areaRaw, cnt: v.cnt, cats: 1 });
+    else buckets.set(sb, { areaRaw: v.areaRaw, cnt: v.cnt, days: v.days, cats: 1 });
   }
-  const out = new Map<string, { areaRaw: number; cnt: number } | null>();
-  for (const [k, v] of buckets) out.set(k, v.cats === 1 ? { areaRaw: v.areaRaw, cnt: v.cnt } : null);
+  const out = new Map<string, PyeongVal | null>();
+  for (const [k, v] of buckets) out.set(k, v.cats === 1 ? { areaRaw: v.areaRaw, cnt: v.cnt, days: v.days } : null);
   return out;
 }
 
@@ -268,8 +309,12 @@ export function buildOfflineRows(buf: ArrayBuffer, periodCur: string, periodPrev
     const sb = `${r.store}|${r.brand}`;
     const pc = aCur.get(k) ?? aCurSB.get(sb) ?? null;
     const pp = aPrev.get(k) ?? aPrevSB.get(sb) ?? null;
-    if (r.sCur || r.gCur) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodCur, sales: r.sCur, gp: r.gCur, area_raw: pc ? pc.areaRaw : 0, store_cnt: pc ? pc.cnt : 0, days: cumDays });
-    if (r.sPrev || r.gPrev) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodPrev, sales: r.sPrev, gp: r.gPrev, area_raw: pp ? pp.areaRaw : 0, store_cnt: pp ? pp.cnt : 0, days: cumDays });
+    // 일수: 당월 파일이면 평당 시트의 행별 영업일수(지점·브랜드별로 다를 수 있음) → 없으면 파일 일수.
+    // 파일 일수보다 클 수는 없으므로 상한을 둔다. 누적 파일은 days 미사용(ERP가 평·일로 내려줌).
+    const dayOf = (v: PyeongVal | null) => (isMonth ? Math.min(v?.days ?? cumDays ?? 99, cumDays ?? 99) : undefined);
+    const dCur = dayOf(pc), dPrev = dayOf(pp);
+    if (r.sCur || r.gCur) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodCur, sales: r.sCur, gp: r.gCur, area_raw: pc ? pc.areaRaw : 0, store_cnt: pc ? pc.cnt : 0, days: dCur === 99 ? undefined : dCur });
+    if (r.sPrev || r.gPrev) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodPrev, sales: r.sPrev, gp: r.gPrev, area_raw: pp ? pp.areaRaw : 0, store_cnt: pp ? pp.cnt : 0, days: dPrev === 99 ? undefined : dPrev });
   }
   return rows;
 }

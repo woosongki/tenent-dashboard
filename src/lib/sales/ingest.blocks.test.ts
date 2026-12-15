@@ -46,11 +46,12 @@ function workbook(opts: { extraBlock: boolean; brokenTotal?: boolean }): ArrayBu
       ["8227", "강서점", "결과", null, null, null, 150, 930, 6, 0, 0, 1],
       ["8227", "강서점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 150, 930, 6, 0, 0, 1],
       ["8222", "부천점", "결과", null, null, null, 100, 540, 6, 0, 0, 1],
-      ["8222", "부천점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 100, 540, 6, 0, 0, 1],
+      ["8222", "부천점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 100, 540, 4, 0, 0, 3],
     ];
     if (opts.extraBlock) rows.push(
-      ["8227", "강서점", "결과", null, null, null, 500, 930, 0, 0, 1, null],
-      ["8227", "강서점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 500, 930, 0, 0, 1, null],
+      // 실제 파일처럼 '결과' 행 없이 지점 중간부터, 영업일수 열이 빠져 한 칸씩 밀린 모양 (매장수 위치가 빔)
+      ["8227", "강서점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 500, 930, 26987, 2527, 1, null],
+      ["8222", "부천점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", 150, 540, 27000, 2500, 1, null],
     );
     void yy;
     return rows;
@@ -74,6 +75,16 @@ describe("buildOfflineRows — 덧붙은 표 무시 (D1)", () => {
     expect(gs.area_raw).toBe(930);                              // 예전엔 1860(면적 중복)
   });
 
+  it("열이 밀린 덧붙은 표('결과' 행 없음)의 면적도 합산하지 않는다", () => {
+    const rows = cur(buildOfflineRows(workbook({ extraBlock: true }), "2026-12", "2025-12"));
+    expect(rows.find((r) => r.store === "부천점")!.area_raw).toBe(540);   // 예전엔 1080
+  });
+
+  it("매장수는 머리행 '매장수' 열에서 읽는다 (당월은 일평당이익 열이 아님)", () => {
+    const rows = cur(buildOfflineRows(workbook({ extraBlock: false }), "2026-12", "2025-12"));
+    expect(rows.find((r) => r.store === "부천점")!.store_cnt).toBe(3);
+  });
+
   it("덧붙은 표가 없어도 결과는 같다", () => {
     const rows = cur(buildOfflineRows(workbook({ extraBlock: false }), "2026-12", "2025-12"));
     expect(rows.reduce((t, r) => t + r.sales, 0)).toBe(250);
@@ -88,7 +99,12 @@ describe("buildOfflineRows — 덧붙은 표 무시 (D1)", () => {
 describe("일수 인식 (D2)", () => {
   it("'N일누적' 표기가 없어도 조회기간에서 6일을 읽는다", () => {
     const rows = buildOfflineRows(workbook({ extraBlock: false }), "2026-12", "2025-12");
-    expect(rows.every((r) => r.days === 6)).toBe(true);
+    expect(rows.find((r) => r.store === "강서점")!.days).toBe(6);
+  });
+
+  it("행별 영업일수: 평당 시트의 영업일수(4일)를 쓰고, 파일 일수(6)를 넘지 않는다", () => {
+    const rows = buildOfflineRows(workbook({ extraBlock: false }), "2026-12", "2025-12");
+    expect(rows.find((r) => r.store === "부천점" && r.period === "2026-12")!.days).toBe(4);
   });
 
   it("rangeDays: 양끝 포함, 형식 아니면 null", () => {

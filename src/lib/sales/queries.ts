@@ -451,7 +451,7 @@ export interface OffOthers {
   brands: OffRank[]; stores: OffRank[]; detailBrands: OffRank[];
 }
 
-interface OffRow { division: string; cat: string; brand: string; store: string; sales: number; gp: number; area_raw: number; store_cnt: number; days: number | null; }
+interface OffRow { division: string; cat: string; brand: string; store: string; sales: number; gp: number; area_raw: number; store_cnt: number; days: number | null; area_py?: number; }
 
 async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col: "year" | "ym", periods: string[]): Promise<(OffRow & { p: string })[]> {
   const supabase = createServiceClient();
@@ -478,7 +478,8 @@ async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col:
   // 누적과 동일한 "평·일" 단위로 맞춘다. 우선순위: r.days(파일 "N일누적") → daysInMonth(ym) 캘린더 말일.
   // 6일누적처럼 부분 영업 지점을 반영해야 dpp매출이 실제(94k) 대로 나옴.
   if (table === "sales_offline_month") {
-    for (const r of all) r.area_raw = (r.area_raw ?? 0) * (r.days ?? daysInMonth(r.p));
+    // area_py = 원래 면적(평) — 행별 영업일수가 다를 때도 화면의 '전용면적'은 실제 평으로 보이게.
+    for (const r of all) { r.area_py = r.area_raw ?? 0; r.area_raw = (r.area_raw ?? 0) * (r.days ?? daysInMonth(r.p)); }
   }
   return all;
 }
@@ -486,7 +487,7 @@ async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col:
 /** 한 행 묶음(filtered)에 대한 전체 집계 — 본류/그외 동일 로직 재사용 */
 function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: string, days: number) {
   // parea = 전기 면적·일. cur/prev 를 함께 잡아 일평당매출 성장율까지 계산.
-  type SubAgg = { s: number; g: number; ps: number; pg: number; area: number; parea: number; cnt: number };
+  type SubAgg = { s: number; g: number; ps: number; pg: number; area: number; parea: number; cnt: number; apy: number; papy: number };
   // 일평당매출 성장율 = (dpp - prevDpp) / prevDpp * 100. prevDpp=0(신규)이면 0으로 두고 UI에서 "신규" 표기.
   const growthDpp = (dpp: number, prev: number) => prev ? +((dpp - prev) / prev * 100).toFixed(1) : 0;
   // keyOf: 그룹 키, labelOf: 표시명(없으면 키와 동일)
@@ -494,14 +495,14 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
     const c = new Map<string, { s: number; g: number; area: number; parea: number; label: string; cat: string; division: string; sub: Map<string, SubAgg> }>();
     const p = new Map<string, { s: number; g: number; area: number; label: string; cat: string; division: string }>();
     const subEnsure = (m: Map<string, SubAgg>, sk: string) => {
-      let e = m.get(sk); if (!e) { e = { s: 0, g: 0, ps: 0, pg: 0, area: 0, parea: 0, cnt: 0 }; m.set(sk, e); } return e;
+      let e = m.get(sk); if (!e) { e = { s: 0, g: 0, ps: 0, pg: 0, area: 0, parea: 0, cnt: 0, apy: 0, papy: 0 }; m.set(sk, e); } return e;
     };
     for (const r of filtered) {
       const k = keyOf(r);
       if (r.p === cur) {
         const e = c.get(k) ?? { s: 0, g: 0, area: 0, parea: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division, sub: new Map() };
         e.s += r.sales; e.g += r.gp; e.area += r.area_raw;
-        if (subOf) { const se = subEnsure(e.sub, subOf(r)); se.s += r.sales; se.g += r.gp; se.area += r.area_raw; se.cnt += r.store_cnt; }
+        if (subOf) { const se = subEnsure(e.sub, subOf(r)); se.s += r.sales; se.g += r.gp; se.area += r.area_raw; se.apy += r.area_py ?? 0; se.cnt += r.store_cnt; }
         c.set(k, e);
       } else if (r.p === prev) {
         const e = p.get(k) ?? { s: 0, g: 0, area: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division };
@@ -519,7 +520,7 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
       const k = keyOf(r);
       const e = c.get(k); if (!e) continue;
       const se = subEnsure(e.sub, subOf(r));
-      se.ps += r.sales; se.pg += r.gp; se.parea += r.area_raw;
+      se.ps += r.sales; se.pg += r.gp; se.parea += r.area_raw; se.papy += r.area_py ?? 0;
     }
     const out: OffRank[] = [];
     for (const [k, e] of c) {
@@ -542,8 +543,9 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
             key, s: v.s, ps: v.ps, g: v.g, pg: v.pg,
             growthS: v.s - v.ps, growthPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0,
             growthG: v.g - v.pg, growthGPct: v.pg ? +((v.g - v.pg) / v.pg * 100).toFixed(1) : 0,
-            area: days ? Math.round(v.area / days) : 0,         // 전용면적(평)
-            prevArea: days ? Math.round(v.parea / days) : 0,    // 전용면적(평, 전기) — 평수 증가 판정
+            // 전용면적(평): 당월은 원래 평(area_py) 그대로, 누적은 평·일 ÷ 누적일수
+            area: v.apy ? Math.round(v.apy * 10) / 10 : days ? Math.round(v.area / days) : 0,
+            prevArea: v.papy ? Math.round(v.papy * 10) / 10 : days ? Math.round(v.parea / days) : 0,   // 전기 — 평수 증가 판정
             dppSales: dpp,
             prevDppSales: pdpp,
             dppSalesGrowthPct: growthDpp(dpp, pdpp),

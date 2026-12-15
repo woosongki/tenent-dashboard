@@ -1,7 +1,8 @@
 -- ============================================================================
 -- SALES v3 — 주간 보고 기반 (라이프스타일 리포트 버전업)
 --
--- 적용: Supabase SQL Editor 에 이 파일 전체를 한 번 실행. 멱등(여러 번 실행해도 안전).
+-- 적용: Supabase SQL Editor 에 이 파일 전체를 실행. 멱등(여러 번 실행해도 안전).
+--       2026-12-15 갱신(스냅샷 행별 영업일수) — 이미 실행했어도 한 번 더 실행하면 된다.
 --       sales.sql · sales_ingest_v2.sql 적용 여부와 무관하게 필요한 객체를 모두 만든다.
 -- ⚠ 이 SQL을 실행하기 전에는 새 업로드 화면이 "DB 함수 없음" 오류로 멈춘다(의도된 가드).
 --
@@ -100,6 +101,8 @@ create table if not exists public.sales_offline_month_snap (
   store_cnt  bigint not null default 0,
   created_at timestamptz not null default now()
 );
+-- 행별 영업일수(2026-12 추가) — 지점·브랜드마다 영업일이 다를 때 일평당을 정확히
+alter table public.sales_offline_month_snap add column if not exists days smallint;
 create index if not exists idx_offmon_snap_key on public.sales_offline_month_snap (snap_ym, snap_days);
 create index if not exists idx_offmon_snap_div on public.sales_offline_month_snap (snap_ym, division);
 -- 읽기·쓰기 모두 서버(service_role)·정의자 함수만 — 정책 없음 = 클라이언트 접근 차단
@@ -185,8 +188,8 @@ begin
       into v_days from public.sales_offline_month where ym = v_snap_ym;
     delete from public.sales_offline_month_snap where snap_ym = v_snap_ym and snap_days = v_days;
     insert into public.sales_offline_month_snap
-      (snap_ym, snap_days, ym, division, cat, brand, store, sales, gp, area_raw, store_cnt)
-    select v_snap_ym, v_days, ym, division, cat, brand, store, sales, gp, area_raw, store_cnt
+      (snap_ym, snap_days, ym, division, cat, brand, store, sales, gp, area_raw, store_cnt, days)
+    select v_snap_ym, v_days, ym, division, cat, brand, store, sales, gp, area_raw, store_cnt, days
     from public.sales_offline_month;
   end if;
 

@@ -150,3 +150,16 @@ describe("월말 예상 (V7)", () => {
     expect(monthSalesFromTrend(trend, "2025-12")).toBe(3_000);
   });
 });
+
+describe("행별 영업일수 (3)", () => {
+  it("영업일이 적은 행은 자기 일수로 평·일을 계산한다", () => {
+    const rows: NRow[] = [
+      { store: "강서", brand: "A", p: C, sales: 600, area: 10, days: 6 },
+      { store: "강서", brand: "B", p: C, sales: 200, area: 10, days: 2 },   // 2일만 영업
+    ];
+    const r = computeLifestyleReport({ ...input(rows), daysCur: 6, daysPrev: 6, days: 6 });
+    // 평·일 = 10×6 + 10×2 = 80 → 800/80 = 10. 예전(일괄 6일)이면 800/120 ≈ 6.7
+    expect(r.totals.dppCur).toBe(10);
+    expect(r.cells.find((c) => c.brand === "B")!.dppCur).toBe(10);
+  });
+});
