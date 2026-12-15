@@ -3,7 +3,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { getCalendar52, type CalendarWeek } from "@/lib/calendar52";
-import { getPopupContacts, type PopupContact } from "@/lib/popupContacts";
+import type { PopupContact } from "@/lib/popupContacts";
 
 interface Row {
   week_index: number;
@@ -68,8 +68,10 @@ export async function getCalendarWeeksForOrg(organizationId: string | null): Pro
 /** 컨텍판 자동 매칭 — calendar weeks 인자 기반 */
 export interface CalendarMatch { contact: PopupContact; hitIn: string }
 
-export function buildPopupMatches(weeks: CalendarWeek[]): Record<number, CalendarMatch[]> {
-  const contacts = getPopupContacts();
+export function buildPopupMatches(
+  weeks: CalendarWeek[],
+  contacts: PopupContact[],
+): Record<number, CalendarMatch[]> {
   const STOPWORDS = new Set(["팝업","스토어","프로젝트","브랜드","판매","체험","전시","부스","행사"]);
   const candidates = contacts
     .map((c) => ({ c, key: (c.brand ?? "").trim() }))

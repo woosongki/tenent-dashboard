@@ -51,9 +51,11 @@ async function loadMonth(): Promise<Loaded | null> {
   const prev = prevYearYm(cur);
   const raw = (await fetchRaw("sales_offline_month", "ym", [cur, prev], true)).filter((r) => !isOthersBrand(r.brand));
   if (raw.length === 0) return null;
-  // 동일 일수 N — 당월 파일 days, 없으면 캘린더 말일. 당기·전기 공통.
-  const N = raw.find((r) => r.p === cur && r.days != null)?.days ?? daysInMonth(cur);
-  const rows: NRow[] = raw.map((r) => ({ brand: r.brand, store: r.store, sales: r.sales, area: r.area, p: r.p })); // area_raw=평
+  // 기간 일수 N = 당기 행 일수의 최댓값(파일 조회기간). 없으면 캘린더 말일. 당기·전기 공통 기본값.
+  // 행마다 영업일수가 다르면(2~6일 등) 그 행은 자기 일수로 평·일을 계산한다.
+  const curDays = raw.filter((r) => r.p === cur && r.days != null).map((r) => r.days as number);
+  const N = curDays.length ? Math.max(...curDays) : daysInMonth(cur);
+  const rows: NRow[] = raw.map((r) => ({ brand: r.brand, store: r.store, sales: r.sales, area: r.area, p: r.p, days: r.days })); // area_raw=평
   const monthNo = Number(cur.slice(5, 7));
   const periodNote = N < daysInMonth(cur) ? `${monthNo}월 1~${N}일 누적 (월 중간)` : `${monthNo}월 전체 (${N}일)`;
   return { scope: "month", cur, prev, rows, daysCur: N, daysPrev: N, curLabel: cur, prevLabel: prev, days: N, dayNoun: "영업일", periodNote };
@@ -84,13 +86,22 @@ async function loadCum(): Promise<Loaded | null> {
 export interface LifestyleReportPair { all: LifestyleReport; exModern: LifestyleReport }
 
 /** 라이프스타일 리포트 (당월 또는 누적). 데이터 없으면 null. */
-export async function getLifestyleReport(scope: LifestyleScope): Promise<LifestyleReportPair | null> {
+/** 부가 데이터(스냅샷·코멘트) 실패를 화면 경고로 올리는 콜백 (R4). 본문은 그대로 살린다. */
+export type LoadWarn = (message: string) => void;
+
+function hint(msg: string, sqlFile: string): string {
+  return /relation .* does not exist|could not find the table|column .* does not exist/i.test(msg)
+    ? `${msg} — supabase/${sqlFile} 실행 필요`
+    : msg;
+}
+
+export async function getLifestyleReport(scope: LifestyleScope, warn?: LoadWarn): Promise<LifestyleReportPair | null> {
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
   const pair = { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
   if (scope === "month") {
-    await attachWeekly(L, pair);
-    const comments = await loadComments(L.cur);
+    await attachWeekly(L, pair, warn);
+    const comments = await loadComments(L.cur, warn);
     pair.all.comments = comments;
     pair.exModern.comments = comments;
   }
@@ -98,12 +109,13 @@ export async function getLifestyleReport(scope: LifestyleScope): Promise<Lifesty
 }
 
 /** 담당자 코멘트(V6) — 테이블이 없으면(SQL 미적용) 빈 목록. */
-async function loadComments(ym: string): Promise<ReportComment[]> {
+async function loadComments(ym: string, warn?: LoadWarn): Promise<ReportComment[]> {
   const { data, error } = await createServiceClient().from("sales_report_comments")
     .select("target_type, target_key, body, author_name, updated_at")
     .eq("scope", "lifestyle").eq("ym", ym);
   if (error) {
     console.error("[lifestyleReport] 코멘트 로드 건너뜀:", error.message);
+    warn?.(`담당자 코멘트를 불러오지 못했습니다: ${hint(error.message, "sales_weekly_v3.sql")}`);
     return [];
   }
   return (data ?? []).map((r) => ({
@@ -118,30 +130,35 @@ async function loadComments(ym: string): Promise<ReportComment[]> {
  *   · week   — 직전 스냅샷(현재보다 일수가 작은 것 중 최대) 대비 변화
  * 스냅샷 테이블이 없거나(SQL 미적용) 비어 있으면 조용히 건너뛴다.
  */
-async function attachWeekly(L: Loaded, pair: LifestyleReportPair): Promise<void> {
+async function attachWeekly(L: Loaded, pair: LifestyleReportPair, warn?: LoadWarn): Promise<void> {
   const byDays = new Map<number, NRow[]>();
   try {
     const sb = createServiceClient();
     let from = 0; const PAGE = 1000;
+    // 행별 영업일수(days) 컬럼은 2026-12-15 SQL 갱신분 — 아직 없으면 일수 없이 읽는다(기간 일수로 대체).
+    let cols = "snap_days, ym, brand, store, sales, area_raw, days";
     for (;;) {
       const { data, error } = await sb.from("sales_offline_month_snap")
-        .select("snap_days, ym, brand, store, sales, area_raw")
+        .select(cols)
         .eq("snap_ym", L.cur).eq("division", LIFESTYLE_DIVISION)
         .order("id", { ascending: true }).range(from, from + PAGE - 1);
+      if (error && cols.endsWith(", days") && /days/.test(error.message)) { cols = cols.replace(", days", ""); continue; }
       if (error) throw new Error(error.message);
-      const batch = (data ?? []) as { snap_days: number; ym: string; brand: string; store: string; sales: number; area_raw: number | string }[];
+      const batch = (data ?? []) as unknown as { snap_days: number; ym: string; brand: string; store: string; sales: number; area_raw: number | string; days?: number | null }[];
       for (const r of batch) {
         if (isOthersBrand(r.brand)) continue;
         const d = Number(r.snap_days);
         const arr = byDays.get(d) ?? [];
-        arr.push({ brand: r.brand, store: r.store, sales: Number(r.sales) || 0, area: Number(r.area_raw) || 0, p: r.ym });
+        arr.push({ brand: r.brand, store: r.store, sales: Number(r.sales) || 0, area: Number(r.area_raw) || 0, p: r.ym, days: r.days == null ? null : Number(r.days) });
         byDays.set(d, arr);
       }
       if (batch.length < PAGE) break;
       from += PAGE;
     }
   } catch (e) {
-    console.error("[lifestyleReport] 주간 스냅샷 로드 건너뜀:", e instanceof Error ? e.message : e);
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[lifestyleReport] 주간 스냅샷 로드 건너뜀:", msg);
+    warn?.(`주간 스냅샷(전주 대비)을 불러오지 못했습니다: ${hint(msg, "sales_weekly_v3.sql")}`);
     return;
   }
   const nowDays = L.daysCur;
@@ -164,7 +181,8 @@ export interface LifestyleTrendPair { all: LifestyleTrend; exModern: LifestyleTr
 
 export async function getLifestyleTrend(): Promise<LifestyleTrendPair | null> {
   const sb = createServiceClient();
-  const { data: latest } = await sb.from("sales_offline_monthly_hist").select("ym").order("ym", { ascending: false }).limit(1);
+  const { data: latest, error: latestErr } = await sb.from("sales_offline_monthly_hist").select("ym").order("ym", { ascending: false }).limit(1);
+  if (latestErr) throw new Error(`lifestyleTrend: ${latestErr.message}`);
   const latestYm = latest?.[0]?.ym as string | undefined;
   if (!latestYm) return null;
   const year = latestYm.slice(0, 4), prevYear = String(Number(year) - 1);

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { syncAll } from "@/lib/notion/sync";
 import { requireApproved } from "@/lib/auth/guards";
+import { rateLimit } from "@/lib/rate-limit";
 
 /**
  * Notion → Supabase 동기화 라우트.
@@ -12,20 +13,27 @@ import { requireApproved } from "@/lib/auth/guards";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // 5분 (Vercel hobby 제한 고려)
 
-async function isAuthorized(req: Request): Promise<boolean> {
+/** 인증 주체 — "cron" 또는 사용자 id. 실패면 null. */
+async function authorize(req: Request): Promise<string | null> {
   // Cron 인증
   const auth = req.headers.get("authorization");
   const secret = process.env.CRON_SECRET;
-  if (secret && auth === `Bearer ${secret}`) return true;
+  if (secret && auth === `Bearer ${secret}`) return "cron";
 
   // 사용자 인증 + 승인
   const g = await requireApproved();
-  return g.ok;
+  return g.ok ? g.user.id : null;
 }
 
 export async function GET(req: Request) {
-  if (!(await isAuthorized(req))) {
+  const who = await authorize(req);
+  if (!who) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  // R5: 수동 트리거는 노션 API 호출이 많다 — 사용자별 5분에 2회 (Cron 은 제외)
+  if (who !== "cron") {
+    const limited = await rateLimit(`notion-sync:${who}`, { limit: 2, windowMs: 300_000 });
+    if (limited) return NextResponse.json({ error: limited.message }, { status: 429 });
   }
 
   if (!process.env.NOTION_API_KEY) {

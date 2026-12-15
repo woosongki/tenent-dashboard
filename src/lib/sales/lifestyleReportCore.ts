@@ -23,8 +23,11 @@ import type { OffRank, OffSub } from "./queries";
 export type LifestyleScope = "month" | "cum";
 export type StoreKind = "existing" | "new" | "closed";
 
-/** 정규화 입력 행: 면적은 평(area). p = 기간 키(당기 cur / 전기 prev). */
-export interface NRow { brand: string; store: string; sales: number; area: number; p: string }
+/**
+ * 정규화 입력 행: 면적은 평(area). p = 기간 키(당기 cur / 전기 prev).
+ * days = 그 행의 영업일수(당월 파일 평당 시트, 지점·브랜드마다 다를 수 있음). 없으면 기간 일수.
+ */
+export interface NRow { brand: string; store: string; sales: number; area: number; p: string; days?: number | null }
 
 export interface LifestyleInput {
   scope: LifestyleScope;
@@ -137,15 +140,21 @@ export interface WeekCompare {
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const pct1 = (num: number, den: number) => (den ? +((num / den) * 100).toFixed(1) : 0);
-const dppOf = (s: number, a: number, days: number) => (a > 0 && days > 0 ? s / (a * days) : 0);
+/** 일평당 = 매칭 매출 ÷ 평·일(행별 면적 × 행별 영업일수 합) */
+const dppOf = (s: number, areaDays: number) => (areaDays > 0 ? s / areaDays : 0);
 
-/** 당기(1)/전기(0) 집계: 매출 s, 매칭 매출 m(면적 있는 행), 면적 a */
-interface Agg { s1: number; s0: number; m1: number; m0: number; a1: number; a0: number }
-const emptyAgg = (): Agg => ({ s1: 0, s0: 0, m1: 0, m0: 0, a1: 0, a0: 0 });
+/** 당기(1)/전기(0) 집계: 매출 s, 매칭 매출 m(면적 있는 행), 면적 a(평), 평·일 ad */
+interface Agg { s1: number; s0: number; m1: number; m0: number; a1: number; a0: number; ad1: number; ad0: number }
+const emptyAgg = (): Agg => ({ s1: 0, s0: 0, m1: 0, m0: 0, a1: 0, a0: 0, ad1: 0, ad0: 0 });
 
-function addRow(e: Agg, r: NRow, cur: string, prev: string) {
-  if (r.p === cur) { e.s1 += r.sales; e.a1 += r.area; if (r.area > 0) e.m1 += r.sales; }
-  else if (r.p === prev) { e.s0 += r.sales; e.a0 += r.area; if (r.area > 0) e.m0 += r.sales; }
+function addRow(e: Agg, r: NRow, cur: string, prev: string, dc: number, dp: number) {
+  if (r.p === cur) {
+    e.s1 += r.sales; e.a1 += r.area;
+    if (r.area > 0) { e.m1 += r.sales; e.ad1 += r.area * (r.days && r.days > 0 ? r.days : dc); }
+  } else if (r.p === prev) {
+    e.s0 += r.sales; e.a0 += r.area;
+    if (r.area > 0) { e.m0 += r.sales; e.ad0 += r.area * (r.days && r.days > 0 ? r.days : dp); }
+  }
 }
 
 /**
@@ -179,18 +188,18 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
   const byStoreBrand = new Map<string, Map<string, Agg>>();
   for (const r of rows) {
     const e = byStore.get(r.store) ?? emptyAgg();
-    addRow(e, r, cur, prev);
+    addRow(e, r, cur, prev, dc, dp);
     byStore.set(r.store, e);
     let bm = byStoreBrand.get(r.store);
     if (!bm) { bm = new Map(); byStoreBrand.set(r.store, bm); }
     const be = bm.get(r.brand) ?? emptyAgg();
-    addRow(be, r, cur, prev);
+    addRow(be, r, cur, prev, dc, dp);
     bm.set(r.brand, be);
   }
 
   const stores: LifestyleStoreLine[] = [];
   let newStore = 0, closedStore = 0, existingArea = 0, existingEff = 0;
-  let exM1 = 0, exM0 = 0, exA1 = 0, exA0 = 0, existingCount = 0, areaUnknownCount = 0;
+  let exM1 = 0, exM0 = 0, exAD1 = 0, exAD0 = 0, existingCount = 0, areaUnknownCount = 0;
 
   for (const [store, e] of byStore) {
     const c = classifyAndSplit(e);
@@ -200,11 +209,11 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     if (c.kind === "existing") {
       existingCount++;
       if (c.areaUnknown) areaUnknownCount++;
-      else { exM1 += e.m1; exM0 += e.m0; exA1 += e.a1; exA0 += e.a0; }
+      else { exM1 += e.m1; exM0 += e.m0; exAD1 += e.ad1; exAD0 += e.ad0; }
     }
 
-    const dppCur = dppOf(e.m1, e.a1, dc);
-    const dppPrev = dppOf(e.m0, e.a0, dp);
+    const dppCur = dppOf(e.m1, e.ad1);
+    const dppPrev = dppOf(e.m0, e.ad0);
 
     // 브랜드 단위 매출증감분해 — 지점 행 펼침 시 워터폴/TOP5 렌더 입력.
     const brandMap = byStoreBrand.get(store);
@@ -212,8 +221,8 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     if (brandMap && brandMap.size > 0) {
       const bySub: OffSub[] = [];
       for (const [brand, ba] of brandMap) {
-        const bDppCur = Math.round(dppOf(ba.m1, ba.a1, dc));
-        const bDppPrev = Math.round(dppOf(ba.m0, ba.a0, dp));
+        const bDppCur = Math.round(dppOf(ba.m1, ba.ad1));
+        const bDppPrev = Math.round(dppOf(ba.m0, ba.ad0));
         bySub.push({
           key: brand, s: ba.s1, ps: ba.s0, g: 0, pg: 0,
           growthS: ba.s1 - ba.s0, growthPct: pct1(ba.s1 - ba.s0, ba.s0),
@@ -252,7 +261,7 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     for (const [brand, le] of bm) {
       const c = classifyAndSplit(le);
       if (!c.kind) continue;
-      const cd1 = dppOf(le.m1, le.a1, dc), cd0 = dppOf(le.m0, le.a0, dp);
+      const cd1 = dppOf(le.m1, le.ad1), cd0 = dppOf(le.m0, le.ad0);
       cells.push({
         brand, store, kind: c.kind,
         salesCur: le.s1, salesPrev: le.s0, salesGrowthPct: pct1(le.s1 - le.s0, le.s0),
@@ -260,7 +269,7 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
         areaCur: round1(le.a1), areaPrev: round1(le.a0),
       });
       const b = brandAgg.get(brand) ?? { e: emptyAgg(), storesCur: 0, storesPrev: 0, newExpand: 0, existing: 0, closed: 0 };
-      b.e.s1 += le.s1; b.e.s0 += le.s0; b.e.m1 += le.m1; b.e.m0 += le.m0; b.e.a1 += le.a1; b.e.a0 += le.a0;
+      b.e.s1 += le.s1; b.e.s0 += le.s0; b.e.m1 += le.m1; b.e.m0 += le.m0; b.e.a1 += le.a1; b.e.a0 += le.a0; b.e.ad1 += le.ad1; b.e.ad0 += le.ad0;
       if (le.s1 > 0) b.storesCur++;
       if (le.s0 > 0) b.storesPrev++;
       b.newExpand += c.newEff + c.areaEffect;
@@ -270,7 +279,7 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     }
   }
   const brands: LifestyleBrandLine[] = [...brandAgg.entries()].map(([brand, b]) => {
-    const dCur = dppOf(b.e.m1, b.e.a1, dc), dPrev = dppOf(b.e.m0, b.e.a0, dp);
+    const dCur = dppOf(b.e.m1, b.e.ad1), dPrev = dppOf(b.e.m0, b.e.ad0);
     const delta = b.e.s1 - b.e.s0;
     const newExpand = Math.round(b.newExpand), closed = Math.round(b.closed);
     return {
@@ -282,12 +291,14 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
     };
   }).sort((a, b) => b.salesCur - a.salesCur);
 
-  let sCur = 0, sPrev = 0, mCur = 0, mPrev = 0, aCur = 0, aPrev = 0;
-  for (const e of byStore.values()) { sCur += e.s1; sPrev += e.s0; mCur += e.m1; mPrev += e.m0; aCur += e.a1; aPrev += e.a0; }
-  const dppCur = dppOf(mCur, aCur, dc);
-  const dppPrev = dppOf(mPrev, aPrev, dp);
-  const exDppCur = dppOf(exM1, exA1, dc);
-  const exDppPrev = dppOf(exM0, exA0, dp);
+  let sCur = 0, sPrev = 0, mCur = 0, mPrev = 0, aCur = 0, aPrev = 0, adCur = 0, adPrev = 0;
+  for (const e of byStore.values()) {
+    sCur += e.s1; sPrev += e.s0; mCur += e.m1; mPrev += e.m0; aCur += e.a1; aPrev += e.a0; adCur += e.ad1; adPrev += e.ad0;
+  }
+  const dppCur = dppOf(mCur, adCur);
+  const dppPrev = dppOf(mPrev, adPrev);
+  const exDppCur = dppOf(exM1, exAD1);
+  const exDppPrev = dppOf(exM0, exAD0);
   const total = sCur - sPrev;
 
   return {

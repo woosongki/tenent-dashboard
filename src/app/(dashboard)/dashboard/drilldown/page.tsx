@@ -9,6 +9,8 @@ import PageHeader from "@/components/ui/PageHeader";
 import AppFooter from "@/components/ui/AppFooter";
 import { SPACE } from "@/lib/tokens";
 import { ATTRACTION_PLAN_YEAR, ATTRACTION_PLAN_LABEL } from "@/lib/nav";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 
 export const metadata: Metadata = { title: `${ATTRACTION_PLAN_LABEL} — lifestyle` };
 
@@ -48,6 +50,7 @@ async function AttractionContent() {
 
   return (
     <div className="space-y-6">
+      <LoadWarnings warnings={getLoadWarnings()} />
       {/* Stats row */}
       <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">
         <StatCard label="전체 브랜드" value={stats.total}          accent="violet" />

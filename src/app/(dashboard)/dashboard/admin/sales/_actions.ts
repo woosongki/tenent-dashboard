@@ -20,7 +20,7 @@ const ALLOWED: ReadonlySet<SalesTable> = new Set([
   "sales_online_cum",
 ]);
 
-async function requireAdmin(): Promise<void> {
+async function requireAdmin(): Promise<string> {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/login");
@@ -32,6 +32,24 @@ async function requireAdmin(): Promise<void> {
     .maybeSingle();
   if (!m || (m.role !== "owner" && m.role !== "admin")) {
     throw new Error("관리자 권한이 필요합니다.");
+  }
+  return user.id;
+}
+
+/**
+ * E2: DB 함수는 service_role 로 호출돼 auth.uid() 가 비어 있다 → 방금 남긴 이력 행에 실행자를 채운다.
+ * 실패해도 본 작업엔 영향 없음.
+ */
+async function stampActor(table: string, actor: string): Promise<void> {
+  try {
+    const sb = createServiceClient();
+    const { data } = await sb.from("sales_ingest_log").select("id")
+      .eq("table_name", table).is("actor", null)
+      .order("id", { ascending: false }).limit(1);
+    const id = data?.[0]?.id;
+    if (id != null) await sb.from("sales_ingest_log").update({ actor }).eq("id", id);
+  } catch (e) {
+    console.error("[sales ingest] 실행자 기록 실패:", e);
   }
 }
 
@@ -71,35 +89,67 @@ export async function stageSalesChunk(table: SalesTable, rows: Row[]): Promise<R
 /** 3단계: 한 번에 교체 (실패하면 real 은 이전 데이터 그대로) */
 export async function finishSalesUpload(table: SalesTable): Promise<Result> {
   if (!ALLOWED.has(table)) return { ok: false, error: `허용되지 않은 테이블: ${table}` };
-  await requireAdmin();
+  const actor = await requireAdmin();
   const { data, error } = await createServiceClient().rpc("swap_sales_from_staging", { p_table: table });
   if (error) return { ok: false, error: explain(`교체 실패: ${error.message}`) };
+  await stampActor(table, actor);
   return { ok: true, count: Number(data) || 0 };
 }
 
-/**
- * 오프라인 월별 이력(sales_offline_monthly_hist) 청크 적재.
- * 요구사항 C: 파일에 담긴 연도만 삭제 후 재삽입 — 그 외 과거 연도는 보존.
- * `resetYears` 첫 호출에만 값 전달, 이후 청크는 빈 배열로 인서트만.
- */
-export async function commitOfflineHistChunk(
-  rows: Row[],
-  opts: { resetYears: string[] },
-): Promise<Result> {
+// ── 오프라인 월별 이력 (R2, supabase/ops_hardening_v4.sql) ─────────────────────
+// 예전: 첫 청크에서 연도 delete → 청크 insert (비원자적 — 중간 실패 시 그 연도가 비어 버림).
+// 지금: hist staging 에 다 올린 뒤 swap_hist_from_staging 1회(트랜잭션)로
+//       "staging 에 담긴 연도만" 교체. 그 외 과거 연도는 보존.
+
+function explainHist(msg: string): string {
+  if (/function .* does not exist|could not find the function|relation .* does not exist|_staging/i.test(msg)) {
+    return `${msg} — supabase/ops_hardening_v4.sql 을 SQL Editor 에서 먼저 실행하세요.`;
+  }
+  return msg;
+}
+
+export async function beginHistUpload(): Promise<Result> {
   await requireAdmin();
-  if (opts.resetYears.length > 0 && rows.length === 0) {
-    return { ok: false, error: "0행으로는 연도를 교체할 수 없습니다 (안전 가드). 파싱 결과를 확인하세요." };
-  }
-  const supabase = createServiceClient();
-  if (opts.resetYears.length > 0) {
-    const { error: delErr } = await supabase
-      .from("sales_offline_monthly_hist")
-      .delete()
-      .in("year", opts.resetYears);
-    if (delErr) return { ok: false, error: `삭제 실패: ${delErr.message}` };
-  }
+  const { error } = await createServiceClient().rpc("clear_hist_staging");
+  if (error) return { ok: false, error: explainHist(`staging 초기화 실패: ${error.message}`) };
+  return { ok: true, count: 0 };
+}
+
+export async function stageHistChunk(rows: Row[]): Promise<Result> {
+  await requireAdmin();
   if (rows.length === 0) return { ok: true, count: 0 };
-  const { error } = await supabase.from("sales_offline_monthly_hist").insert(rows);
-  if (error) return { ok: false, error: `적재 실패: ${error.message}` };
+  const { error } = await createServiceClient().from("sales_offline_monthly_hist_staging").insert(rows);
+  if (error) return { ok: false, error: explainHist(`적재 실패: ${error.message}`) };
   return { ok: true, count: rows.length };
+}
+
+export async function finishHistUpload(): Promise<Result> {
+  const actor = await requireAdmin();
+  const { data, error } = await createServiceClient().rpc("swap_hist_from_staging");
+  if (error) return { ok: false, error: explainHist(`교체 실패: ${error.message}`) };
+  await stampActor("sales_offline_monthly_hist", actor);
+  return { ok: true, count: Number(data) || 0 };
+}
+
+// ── E5 직전 업로드로 되돌리기 ───────────────────────────────────────────────
+// 교체(swap) 직전 데이터가 *_backup 에 1세대 보관돼 있다 → 그걸로 되돌린다.
+//   당월: 잘못 올린 업로드가 남긴 주간 스냅샷도 정리 (restore_month_backup_with_snap)
+//   월별 이력: 마지막 교체가 건드린 연도만 되돌림 (restore_hist_backup)
+export type RestorableTable = SalesTable | "sales_offline_monthly_hist";
+
+export async function restoreLastUpload(table: RestorableTable): Promise<Result> {
+  if (table !== "sales_offline_monthly_hist" && !ALLOWED.has(table)) {
+    return { ok: false, error: `허용되지 않은 테이블: ${table}` };
+  }
+  const actor = await requireAdmin();
+  const sb = createServiceClient();
+  const { data, error } =
+    table === "sales_offline_monthly_hist"
+      ? await sb.rpc("restore_hist_backup")
+      : table === "sales_offline_month"
+        ? await sb.rpc("restore_month_backup_with_snap")
+        : await sb.rpc("restore_sales_backup", { p_table: table });
+  if (error) return { ok: false, error: explainHist(`되돌리기 실패: ${error.message}`) };
+  await stampActor(table, actor);
+  return { ok: true, count: Number(data) || 0 };
 }

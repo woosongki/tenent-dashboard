@@ -23,7 +23,7 @@ export async function POST(_req: NextRequest, ctx: { params: Promise<{ storeId: 
   if (!g.ok) return g.response;
   const { user } = g;
 
-  const limited = rateLimit(`branch-suggest:${user.id}`, { limit: 10, windowMs: 60_000 });
+  const limited = await rateLimit(`branch-suggest:${user.id}`, { limit: 10, windowMs: 60_000 });
   if (limited) {
     return Response.json(
       { error: limited.message },

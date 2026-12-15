@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { requireApproved } from "@/lib/auth/guards";
+import { rateLimit } from "@/lib/rate-limit";
 
 export interface SearchResult {
   type: "goal" | "vendor" | "store" | "attraction";
@@ -17,6 +18,9 @@ export async function GET(req: Request) {
 
   const g = await requireApproved();
   if (!g.ok) return NextResponse.json({ results: [] }, { status: g.response.status });
+  // R5: 검색 팔레트는 타이핑마다 호출 — 분당 120회
+  const limited = await rateLimit(`search:${g.user.id}`, { limit: 120, windowMs: 60_000 });
+  if (limited) return NextResponse.json({ results: [], error: limited.message }, { status: 429 });
 
   const supabase = await createClient();
   const pat = `%${q}%`;

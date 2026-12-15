@@ -14,7 +14,7 @@ This version has breaking changes — APIs, conventions, and file structure may 
 - 완료 보고에는 반드시: 커밋 해시 · 항목별 변경 요약 · 배포 후 확인 포인트 · 수동 조치(SQL/env/로컬 스크립트).
 
 ## 검증 체인 (커밋 전 필수, 순서대로)
-`npx tsc --noEmit` → 변경 파일만 `npx eslint <files>` (전체는 기존 경고로 실패) → `npm run build` → `npx vitest run`
+`npx tsc --noEmit` → `npx eslint src` (2026-12 기존 에러 정리 완료 — 전체 0건 유지, CI 필수) → `npm run build` → `npx vitest run`
 
 ## Git
 - 작업 브랜치는 `claude/...`, main 반영은 **스쿼시 머지**. 머지 후 반드시

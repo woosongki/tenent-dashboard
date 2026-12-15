@@ -38,7 +38,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const limited = rateLimit(`bcd-collect-naver:${g.user.id}`, { limit: 4, windowMs: 60_000 });
+  const limited = await rateLimit(`bcd-collect-naver:${g.user.id}`, { limit: 4, windowMs: 60_000 });
   if (limited) {
     return Response.json({ error: limited.message }, { status: 429, headers: { "Retry-After": String(limited.retryAfter) } });
   }

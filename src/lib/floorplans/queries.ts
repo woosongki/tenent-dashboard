@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 export interface Floorplan {
   id: string;
@@ -31,7 +32,8 @@ export async function getAllFloorplansGrouped(): Promise<Record<string, Floorpla
     .select("id, store_id, floor_label, storage_path, public_url, mime_type, size_bytes, sort_order, created_at, updated_at")
     .order("sort_order", { ascending: true })
     .order("floor_label", { ascending: true });
-  if (error || !data) return {};
+  if (error) { noteLoadError("전점 도면", error); return {}; }
+  if (!data) return {};
   const grouped: Record<string, Floorplan[]> = {};
   for (const row of data as Floorplan[]) {
     (grouped[row.store_id] ??= []).push(row);

@@ -27,7 +27,7 @@ function slimSub(s: OffSub) {
   return {
     key: s.key, s: s.s, ps: s.ps, g: s.g, pg: s.pg,
     growthS: s.growthS, growthPct: s.growthPct, growthG: s.growthG, growthGPct: s.growthGPct,
-    area: s.area, dppSales: s.dppSales, prevDppSales: s.prevDppSales, dppSalesGrowthPct: s.dppSalesGrowthPct,
+    area: s.area, prevArea: s.prevArea, dppSales: s.dppSales, prevDppSales: s.prevDppSales, dppSalesGrowthPct: s.dppSalesGrowthPct,
     closed: s.closed ?? false,
   };
 }
@@ -326,7 +326,7 @@ export function renderSalesDetailHtml(input: SalesDetailExportInput): string {
     { k: "g", t: "매총익(백만)", align: "r" },
     { k: "growthG", t: "매총익성장액(백만)", align: "r" },
     { k: "growthGPct", t: "매총익성장율", align: "r" },
-    { k: "area", t: "전용면적", align: "r" },
+    { k: "area", t: "전용면적(전→당)", align: "r" },
     { k: "dppSales", t: "일평당매출", align: "r" },
     { k: "dppSalesGrowthPct", t: "일평당매출 성장율", align: "r" }
   ];
@@ -377,7 +377,11 @@ export function renderSalesDetailHtml(input: SalesDetailExportInput): string {
       gg.style.color = s.pg === 0 ? "var(--new)" : s.growthG >= 0 ? "var(--up)" : "var(--down)";
       tr.appendChild(gg);
       var ggp = el("td", "r"); ggp.appendChild(yoyCell(s.growthGPct, s.pg, s.closed)); tr.appendChild(ggp);
-      tr.appendChild(el("td", "r num mut", s.area ? s.area + "평" : "—"));
+      // 면적이 바뀐 곳은 전년→올해와 평수증가/감소 표시 (일평당 전년비가 매출 전년비와 다른 이유)
+      var ach = s.ps > 0 && s.prevArea > 0 && Math.abs(s.area - s.prevArea) >= 0.5;
+      var ac = el("td", "r num" + (ach ? " b" : " mut"), ach ? s.prevArea + "→" + s.area + "평 " + (s.area > s.prevArea ? "평수증가" : "평수감소") : (s.area ? s.area + "평" : "—"));
+      if (ach) ac.style.color = s.area > s.prevArea ? "var(--new)" : "var(--down)";
+      tr.appendChild(ac);
       tr.appendChild(el("td", "r num mut", s.dppSales ? won(s.dppSales) : "—"));
       var dg = el("td", "r"); dg.appendChild(yoyCell(s.dppSalesGrowthPct, s.prevDppSales, s.closed)); tr.appendChild(dg);
       tb.appendChild(tr);

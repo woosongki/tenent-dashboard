@@ -47,7 +47,8 @@ export interface CohortStat {
 export function computeDecomposition(b: OffRank): Decomposition {
   const sub = b.bySub ?? [];
   const newOnes = sub.filter((s) => s.ps === 0 && s.s > 0);
-  const expandedOnes = sub.filter((s) => s.ps > 0 && s.prevArea > 0 && s.area > s.prevArea);
+  // 면적이 소수(0.1평)까지 오므로 0.5평 이상 늘어난 경우만 평수증가로 본다(반올림 잡음 방지)
+  const expandedOnes = sub.filter((s) => s.ps > 0 && s.prevArea > 0 && s.area - s.prevArea >= 0.5);
   const closedOnes = sub.filter((s) => s.closed);
   const totalChange = b.s - b.ps;
   const newBrandsSum = newOnes.reduce((t, s) => t + s.s, 0);
@@ -64,7 +65,7 @@ export function computeDecomposition(b: OffRank): Decomposition {
     ...expandedOnes.map((s) => toItem(s, "평수증가")),
   ];
   const existItems: DecompItem[] = sub
-    .filter((s) => !s.closed && s.ps > 0 && !(s.prevArea > 0 && s.area > s.prevArea))
+    .filter((s) => !s.closed && s.ps > 0 && !(s.prevArea > 0 && s.area - s.prevArea >= 0.5))
     .map((s) => ({ key: s.key, s: s.s, ps: s.ps, growthS: s.s - s.ps, area: s.area, prevArea: s.prevArea }));
 
   return {
@@ -102,7 +103,8 @@ export function diagnoseBrand(
   // 순수 신규 (전년 매출 0, 당기 有)
   const newOnes = sub.filter((s) => s.ps === 0 && s.s > 0);
   // 평수증가 = 전년에도 있었지만 전용면적이 늘어난 지점 (전년 매출 有)
-  const expandedOnes = sub.filter((s) => s.ps > 0 && s.prevArea > 0 && s.area > s.prevArea);
+  // 면적이 소수(0.1평)까지 오므로 0.5평 이상 늘어난 경우만 평수증가로 본다(반올림 잡음 방지)
+  const expandedOnes = sub.filter((s) => s.ps > 0 && s.prevArea > 0 && s.area - s.prevArea >= 0.5);
   // 신규출점(평수증가 포함) = 신규 + 평수증가 (한 지점을 두 번 세지 않음)
   const newOrExpanded = [...newOnes, ...expandedOnes];
   const closedOnes = sub.filter((s) => s.closed);              // 퇴점

@@ -15,8 +15,10 @@ import TopBar from "@/components/layout/TopBar";
 import PageHeader from "@/components/ui/PageHeader";
 import AppFooter from "@/components/ui/AppFooter";
 import { SPACE } from "@/lib/tokens";
-import { getPopupContacts, getPopupContactsMeta } from "@/lib/popupContacts";
+import { loadPopupContacts } from "@/lib/popupContacts.server";
 import { getCalendarAssignments } from "@/lib/calendarAssignments";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 
 export const metadata: Metadata = { title: "컨텐츠 풀 — lifestyle" };
 
@@ -58,8 +60,7 @@ function GoalsTableSkeleton() {
 
 // ── 팝업 탭 전용 컨텐츠 (정적 CSV + 캘린더 핀 역참조) ───────────
 async function PopupContactContent({ orgId }: { orgId: string | null }) {
-  const rows = getPopupContacts();
-  const meta = getPopupContactsMeta();
+  const { records: rows, meta, error } = await loadPopupContacts();
   // contactNo → 핀된 주차 인덱스 배열
   const pinsByContact: Record<number, number[]> = {};
   if (orgId) {
@@ -70,7 +71,12 @@ async function PopupContactContent({ orgId }: { orgId: string | null }) {
       }
     }
   }
-  return <PopupContactTable rows={rows} importedAt={meta.importedAt} pinsByContact={pinsByContact} />;
+  return (
+    <>
+      <LoadWarnings warnings={[error, ...getLoadWarnings()]} />
+      <PopupContactTable rows={rows} importedAt={meta.importedAt ?? ""} pinsByContact={pinsByContact} />
+    </>
+  );
 }
 
 // ── F&B 탭 전용 컨텐츠 (서버) ────────────────────────────────
@@ -78,6 +84,7 @@ async function VendorFnbContent() {
   const rows = await getVendorFnb();
   return (
     <div className="space-y-5">
+      <LoadWarnings warnings={getLoadWarnings()} />
       {rows.length > 0 && <VendorStatusFunnel rows={rows} />}
       <VendorFnbTable rows={rows} />
     </div>
@@ -89,6 +96,7 @@ async function LifestyleContent() {
   const rows = await getVendorLease();
   return (
     <div className="space-y-5">
+      <LoadWarnings warnings={getLoadWarnings()} />
       <VendorLeaseTable rows={rows} />
     </div>
   );

@@ -1,8 +1,13 @@
  
-// 데스크톱 CSV(💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판.csv)를
-// src/data/popup-contacts.json 으로 정규화 변환.
+// 데스크톱 CSV(💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판.csv)를 정규화해
+// Supabase popup_contacts 시드 SQL 로 변환 (개인정보 → 저장소에 커밋하지 않는다).
 //
-// 사용:  node scripts/import-popup-contacts.mjs
+// 사용:
+//   node scripts/import-popup-contacts.mjs                  # 바탕화면 CSV → popupdata/popup_contacts_seed.sql
+//   node scripts/import-popup-contacts.mjs <CSV 경로>
+//   node scripts/import-popup-contacts.mjs --from-json <옛 popup-contacts.json>   # 이관용
+// 생성된 SQL 을 Supabase SQL Editor 에 붙여 실행 (전체 교체, 트랜잭션).
+// popupdata/ 는 .gitignore — 절대 커밋 금지.
 //
 // CSV 첫 4행은 머지된 헤더이고, 셀 안에 개행이 들어있어 xlsx로 안전하게 파싱.
 
@@ -13,8 +18,46 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const SRC = resolve(homedir(), "Desktop", "💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판.csv");
-const OUT = resolve(__dirname, "..", "src", "data", "popup-contacts.json");
+const SOURCE_NAME = "💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판.csv";
+const DEFAULT_SRC = resolve(homedir(), "Desktop", SOURCE_NAME);
+const OUT = resolve(__dirname, "..", "popupdata", "popup_contacts_seed.sql");
+
+const COLS = [
+  ["no", "no"], ["industry", "industry"], ["company", "company"], ["brand", "brand"],
+  ["is_first_page", "isFirstPage"], ["manager", "manager"], ["field", "field"], ["grade", "grade"],
+  ["contact_name", "contactName"], ["phone", "phone"], ["email", "email"], ["stage", "stage"],
+  ["reference", "reference"], ["hope_store", "hopeStore"], ["hope_loc", "hopeLoc"],
+  ["progress_at", "progressAt"], ["new_manager", "newManager"],
+];
+
+function lit(v) {
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "null";
+  return "'" + String(v).replace(/'/g, "''") + "'";
+}
+
+export function toSeedSql(records, source) {
+  const cols = COLS.map(([c]) => c).concat(["source"]).join(", ");
+  const values = records.map(
+    (r) => "  (" + COLS.map(([, k]) => lit(r[k])).concat([lit(source)]).join(", ") + ")",
+  );
+  return [
+    "-- popup_contacts 시드 (자동 생성 — 개인정보 포함, 커밋 금지)",
+    `-- 생성: ${new Date().toISOString()} · ${records.length}건`,
+    "begin;",
+    "delete from public.popup_contacts where true;",
+    `insert into public.popup_contacts (${cols}) values`,
+    values.join(",\n") + ";",
+    "commit;",
+    "",
+  ].join("\n");
+}
+
+function writeSeed(records, source) {
+  mkdirSync(dirname(OUT), { recursive: true });
+  writeFileSync(OUT, toSeedSql(records, source), "utf8");
+}
 
 // 진행단계 정규화: "5.컨택포인트 확보 및 제안" → "컨택포인트 확보"
 const STAGE_MAP = [
@@ -49,6 +92,16 @@ function clean(v) {
 }
 
 function main() {
+  const args = process.argv.slice(2);
+  if (args[0] === "--from-json") {
+    if (!args[1]) throw new Error("--from-json 뒤에 JSON 경로를 주세요.");
+    const payload = JSON.parse(readFileSync(resolve(args[1]), "utf8"));
+    const recs = (payload.records ?? []).filter((r) => r && r.brand && Number.isFinite(r.no));
+    writeSeed(recs, payload.source ?? SOURCE_NAME);
+    console.log(`✓ ${recs.length}건 → ${OUT}`);
+    return;
+  }
+  const SRC = args[0] ? resolve(args[0]) : DEFAULT_SRC;
   // CSV는 UTF-8(BOM 가능). xlsx readFile은 기본 cp1252로 해석하므로 buffer로 직접 읽어 utf8 string 변환.
   let csv = readFileSync(SRC, "utf8");
   if (csv.charCodeAt(0) === 0xfeff) csv = csv.slice(1); // BOM 제거
@@ -104,14 +157,7 @@ function main() {
 
   records.sort((a, b) => a.no - b.no);
 
-  mkdirSync(dirname(OUT), { recursive: true });
-  const payload = {
-    source: "💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판.csv",
-    importedAt: new Date().toISOString(),
-    count: records.length,
-    records,
-  };
-  writeFileSync(OUT, JSON.stringify(payload, null, 2), "utf8");
+  writeSeed(records, SOURCE_NAME);
 
   // 요약
   const byField  = {};

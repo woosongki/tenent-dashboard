@@ -8,6 +8,7 @@ import { requireApproved } from "@/lib/auth/guards";
 import { createServiceClient } from "@/lib/supabase/service";
 import { loadScored } from "@/lib/bcd/data";
 import { bcdExportFilename, renderBcdHtml, type ExportBrand } from "@/lib/bcd/export-html";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +16,8 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const g = await requireApproved();
   if (!g.ok) return g.response;
+  const limited = await rateLimit(`export-bcd:${g.user.id}`, { limit: 10, windowMs: 60_000 });
+  if (limited) return Response.json({ error: limited.message }, { status: 429 });
 
   try {
     // 화면과 동일한 로스터(활성 외 범위까지) + 활성 기준 채점.

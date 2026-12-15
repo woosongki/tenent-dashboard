@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
-import { getPopupContacts } from "@/lib/popupContacts";
+import { getPopupContacts } from "@/lib/popupContacts.server";
 import { getRecentMeetings } from "@/lib/meetings/recent";
 import MeetingsClient, { type ContactSeed } from "./_components/MeetingsClient";
 
@@ -23,7 +23,7 @@ export default async function MeetingsPage() {
   const recent = orgId ? await getRecentMeetings(orgId, 20) : [];
 
   // popup-contacts에서 typeahead용 최소 정보만 전달 (608개 → 가벼움)
-  const contacts: ContactSeed[] = getPopupContacts()
+  const contacts: ContactSeed[] = (await getPopupContacts())
     .filter((c) => c.brand)
     .map((c) => ({
       brand: c.brand,

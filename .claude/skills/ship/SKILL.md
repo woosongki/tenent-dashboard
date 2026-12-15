@@ -16,8 +16,8 @@ description: 검증→커밋→푸시→(요청 시)PR·머지→브랜치 재�
 
 ## 단계
 1. **검증 체인** (건너뛰기 금지):
-   `npx tsc --noEmit` → 변경 파일만 `npx eslint <files>` → `npm run build` → `npx vitest run`
-   - 전체 eslint는 기존 경고 28건이 있어 실패한다. 변경/신규 파일만 돌릴 것.
+   `npx tsc --noEmit` → `npx eslint src` → `npm run build` → `npx vitest run`
+   - 전체 eslint 는 2026-12 에 0건으로 정리됨(CI 필수 검사). 새 에러를 남기지 말 것.
 2. **커밋**: 한국어 제목(무엇을 왜) + 본문에 항목별 요약. 모델 ID를 커밋에 넣지 말 것.
 3. **푸시**: `git push -u origin <branch>`.
    - non-fast-forward 거절 시: 원격 커밋들이 이미 main에 스쿼시 머지된 이력인지 확인

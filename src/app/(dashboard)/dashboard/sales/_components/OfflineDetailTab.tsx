@@ -188,7 +188,7 @@ export default function OfflineDetailTab(p: Props) {
         <Card label={`전년 (${p.prevLabel})`} value={`${eok(summary.ps)}억`} />
         <Card label="전년대비" value={`${summary.yoyPct >= 0 ? "+" : ""}${summary.yoyPct}%`} tone={summary.yoyPct >= 0 ? "up" : "down"} />
         <Card label="이익률 / 브랜드수" value={`${summary.gpm}%`} sub={`${summary.brands}개 브랜드${summary.closedCount ? ` · 퇴점 ${summary.closedCount}` : ""}`} />
-        <Card label="일평당매출" value={won(summary.dppSales)} sub="원/평·일" />
+        <Card label="일평당매출" value={won(summary.dppSales)} sub={summary.unmatchedPct >= 1 ? `원/평·일 · 면적 미매칭 ${summary.unmatchedPct}% 제외` : "원/평·일"} />
         <Card label="일평당매출 성장율"
           value={summary.prevDppSales === 0 ? "신규" : `${summary.dppSalesGrowthPct >= 0 ? "+" : ""}${summary.dppSalesGrowthPct}%`}
           sub={summary.prevDppSales === 0 ? "전기 없음" : `전기 ${won(summary.prevDppSales)}원/평·일`}
@@ -327,7 +327,12 @@ const DetailRow = memo(function DetailRow({ row, id, rank, firstColLabel, open, 
         <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">{row.closed ? "—" : mil(row.s)}</td>
         <td className="hidden sm:table-cell px-3 py-2 text-right font-mono whitespace-nowrap">{row.closed ? "—" : mil(row.g)}</td>
         <td className="hidden sm:table-cell px-3 py-2 text-right font-mono text-slate-500">{row.closed ? "—" : `${row.gpm}%`}</td>
-        <td className="px-3 py-2 text-right font-mono text-slate-500 whitespace-nowrap">{row.closed || !row.dppSales ? "—" : won(row.dppSales)}</td>
+        <td className="px-3 py-2 text-right font-mono text-slate-500 whitespace-nowrap">
+          {row.closed || !row.dppSales ? "—" : won(row.dppSales)}
+          {!row.closed && (row.unmatchedPct ?? 0) >= 5 && (
+            <span className="ml-1 border border-amber-500 px-1 text-[9px] font-extrabold text-amber-700" title="면적 미매칭 매출 비중 — 일평당 계산에서 제외">미매칭 {row.unmatchedPct}%</span>
+          )}
+        </td>
         <td className="px-3 py-2 text-right"><YoY pct={row.dppSalesGrowthPct} prev={row.prevDppSales} closed={row.closed} /></td>
         <td className="px-3 py-2 text-right"><YoY pct={row.yoyPct} prev={row.ps} closed={row.closed} /></td>
       </tr>
@@ -388,7 +393,7 @@ const SubBreakdownTable = memo(function SubBreakdownTable({ bySub, firstColLabel
             <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("g")}>매총익(백만){sArrow("g")}</th>
             <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("growthG")}>매총익성장액(백만){sArrow("growthG")}</th>
             <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("growthGPct")}>매총익성장율{sArrow("growthGPct")}</th>
-            <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("area")}>전용면적{sArrow("area")}</th>
+            <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("area")} title="전용면적 전년 → 올해 (평). 면적이 바뀌면 일평당매출 전년비가 매출 전년비와 달라진다">전용면적(전→당){sArrow("area")}</th>
             <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("dppSales")}>일평당매출{sArrow("dppSales")}</th>
             <th className="px-2 py-1 text-right cursor-pointer hover:text-[#0a0a0a]" onClick={() => toggleS("dppSalesGrowthPct")} title="면적 변화 제거된 좌판효율 변화">일평당매출 성장율{sArrow("dppSalesGrowthPct")}</th>
           </tr>
@@ -409,7 +414,9 @@ const SubBreakdownTable = memo(function SubBreakdownTable({ bySub, firstColLabel
               <td className="px-2 py-1 text-right font-mono">{s.closed ? "—" : mil(s.g)}</td>
               <td className="px-2 py-1 text-right font-mono" style={{ color: s.pg === 0 ? "#7c3aed" : s.growthG >= 0 ? "#0d9e6e" : "#e53e3e" }}>{s.pg === 0 ? "—" : milSigned(s.growthG)}</td>
               <td className="px-2 py-1 text-right"><YoY pct={s.growthGPct} prev={s.pg} closed={s.closed} /></td>
-              <td className="px-2 py-1 text-right font-mono text-slate-500">{s.area ? `${s.area}평` : "—"}</td>
+              <td className="px-2 py-1 text-right font-mono text-slate-500 whitespace-nowrap">
+                <AreaChange area={s.area} prevArea={s.prevArea} ps={s.ps} />
+              </td>
               <td className="px-2 py-1 text-right font-mono text-slate-500">{s.dppSales ? won(s.dppSales) : "—"}</td>
               <td className="px-2 py-1 text-right"><YoY pct={s.dppSalesGrowthPct} prev={s.prevDppSales} closed={s.closed} /></td>
             </tr>
@@ -434,5 +441,22 @@ function Card({ label, value, sub, accent, tone, subSmOnly }: { label: string; v
       <div className="mt-1 font-mono text-[16px] sm:text-[18px] lg:text-[22px] font-extrabold leading-none tabular-nums truncate" style={{ color }}>{value}</div>
       {sub && <div className={`mt-1 text-[10px] text-slate-400 truncate ${subSmOnly ? "hidden sm:block" : ""}`}>{sub}</div>}
     </div>
+  );
+}
+
+/** 전용면적 전년 → 올해. 바뀐 경우 강조 + 평수증가/감소 표시 — 일평당 전년비가 매출 전년비와 다른 이유를 바로 보이게. */
+function AreaChange({ area, prevArea, ps }: { area: number; prevArea: number; ps: number }) {
+  if (!area && !prevArea) return <>—</>;
+  const changed = ps > 0 && prevArea > 0 && Math.abs(area - prevArea) >= 0.5;
+  if (!changed) return <>{area ? `${area}평` : "—"}</>;
+  const up = area > prevArea;
+  return (
+    <span title={`면적 ${up ? "증가" : "감소"} ${Math.round((area / prevArea - 1) * 1000) / 10}% — 일평당매출 전년비에 반영됨`}>
+      <span className="text-slate-400">{prevArea}→</span>
+      <b style={{ color: up ? "#7c3aed" : "#e53e3e" }}>{area}평</b>
+      <span className={`ml-1 border px-0.5 text-[9px] font-extrabold ${up ? "border-violet-400 text-violet-700" : "border-rose-400 text-rose-600"}`}>
+        {up ? "평수증가" : "평수감소"}
+      </span>
+    </span>
   );
 }

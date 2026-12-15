@@ -2,8 +2,12 @@
 
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
-import { buildOfflineRows, buildOnlineRows, buildOfflineMonthlyHistRows, dedupe } from "@/lib/sales/ingest";
-import { beginSalesUpload, stageSalesChunk, finishSalesUpload, commitOfflineHistChunk, type SalesTable } from "../_actions";
+import { buildOfflineRowsWithMeta, buildOnlineRows, buildOfflineMonthlyHistRows, dedupe, type OfflineMeta } from "@/lib/sales/ingest";
+import {
+  beginSalesUpload, stageSalesChunk, finishSalesUpload,
+  beginHistUpload, stageHistChunk, finishHistUpload,
+  type SalesTable,
+} from "../_actions";
 
 type Kind = "offline" | "online" | "offlineHist";
 type DatasetId = "offlineMonth" | "offlineCum" | "onlineMonth" | "onlineCum" | "offlineMonthlyHist";
@@ -35,6 +39,8 @@ interface Parsed {
   currentLabel: string;
   currentSum: number;
   years?: string[]; // hist 전용 — 확정 시 year-scoped delete 대상
+  /** 오프라인 당월: 일수 인식 정보 (미리보기 표시) */
+  meta?: OfflineMeta;
 }
 type Result = { ok: true; parsed: Parsed } | { ok: false; error: string };
 type Phase = "idle" | "done" | "error";
@@ -71,7 +77,7 @@ async function parseDataset(def: DatasetDef, file: File, monthYm: string, cumYea
   if (def.kind === "offline") {
     const cur = pf === "ym" ? monthYm : cumYear;
     const prev = pf === "ym" ? prevYm(monthYm) : String(Number(cumYear) - 1);
-    const raw = buildOfflineRows(arrbuf, cur, prev);
+    const { rows: raw, meta } = buildOfflineRowsWithMeta(arrbuf, cur, prev);
     // 당월 파일에서 "N일누적" 파싱된 경우 days 컬럼도 함께 저장. dedupe 시엔 sum 아닌 대표값이 유지되면 OK.
     // 누적 파일: 각 행에 through_ym = `${year}-MM` 저장. MM은 form의 기준월에서 추출.
     //   → 당월 테이블이 다음달로 앞서가도 cumMonths가 정확히 유지됨.
@@ -84,7 +90,7 @@ async function parseDataset(def: DatasetDef, file: File, monthYm: string, cumYea
     }));
     const rows = dedupe(mapped, ["division", "cat", "brand", "store", pf], ["sales", "gp", "area_raw", "store_cnt"]);
     const currentSum = rows.filter((r) => r[pf] === cur).reduce((t, r) => t + (r.sales as number), 0);
-    return { rows, count: rows.length, currentLabel: cur, currentSum };
+    return { rows, count: rows.length, currentLabel: cur, currentSum, meta };
   }
   const mode = pf === "ym" ? "month" : "cum";
   const raw = buildOnlineRows(arrbuf, mode);
@@ -111,6 +117,8 @@ export default function SalesIngestClient() {
   const [results, setResults] = useState<Partial<Record<DatasetId, Result>>>({});
   const [progress, setProgress] = useState<Partial<Record<DatasetId, number>>>({});
   const [phase, setPhase] = useState<Partial<Record<DatasetId, Phase>>>({});
+  // 적재 실패 사유 — 토스트는 사라지므로 화면에 남긴다
+  const [failMsg, setFailMsg] = useState<Partial<Record<DatasetId, string>>>({});
   const [parsing, setParsing] = useState(false);
   const [committing, setCommitting] = useState(false);
 
@@ -160,25 +168,29 @@ export default function SalesIngestClient() {
       const scope = d.kind === "offlineHist" && p.years?.length ? ` (${p.years.join("·")}년 교체)` : "";
       return `· ${d.no}. ${d.title} → ${won(p.count)}행${scope}`;
     }).join("\n");
-    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 모두 올린 뒤 한 번에 교체(실패 시 기존 유지), 당월은 주간 스냅샷도 저장. 월별 이력은 파일에 담긴 연도만 교체.\n\n${summary}\n\n진행할까요?`)) return;
+    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 모두 올린 뒤 한 번에 교체(실패 시 기존 유지), 당월은 주간 스냅샷도 저장. 월별 이력은 파일에 담긴 연도만 교체(역시 실패 시 기존 유지).\n\n${summary}\n\n진행할까요?`)) return;
 
     setCommitting(true);
     for (const def of targets) {
       const parsed = (results[def.id] as { ok: true; parsed: Parsed }).parsed;
       setPhase((p) => ({ ...p, [def.id]: "idle" }));
+      setFailMsg((p) => ({ ...p, [def.id]: undefined }));
       setProgress((p) => ({ ...p, [def.id]: 0 }));
       try {
         // 0행은 상위 canCommit 가드로 이미 차단됨. 방어적으로 스킵 (UI 우회 방지).
         if (parsed.rows.length === 0) throw new Error("파싱 0행 — 확정을 스킵합니다");
         const C = 500;
         if (def.kind === "offlineHist") {
+          // R2: hist 도 staging 에 다 넣은 뒤 한 번에 교체 — 파일에 담긴 연도만, 실패 시 기존 유지.
+          const begin = await beginHistUpload();
+          if (!begin.ok) throw new Error(begin.error);
           for (let i = 0; i < parsed.rows.length; i += C) {
-            const chunk = parsed.rows.slice(i, i + C);
-            // hist: 첫 청크에서 파일에 담긴 연도만 삭제 — 그 외 과거 연도는 보존.
-            const res = await commitOfflineHistChunk(chunk, { resetYears: i === 0 ? (parsed.years ?? []) : [] });
-            if (!res.ok) throw new Error(`@${i}행: ${res.error}`);
+            const res = await stageHistChunk(parsed.rows.slice(i, i + C));
+            if (!res.ok) throw new Error(`@${i}행: ${res.error} (기존 데이터는 바뀌지 않았습니다)`);
             setProgress((p) => ({ ...p, [def.id]: Math.min(i + C, parsed.rows.length) }));
           }
+          const fin = await finishHistUpload();
+          if (!fin.ok) throw new Error(`${fin.error} (기존 데이터는 바뀌지 않았습니다)`);
         } else {
           // V2: staging 에 다 넣은 뒤 한 번에 교체 — 도중에 실패해도 기존 데이터는 그대로.
           const table = def.table as SalesTable;
@@ -194,8 +206,10 @@ export default function SalesIngestClient() {
         }
         setPhase((p) => ({ ...p, [def.id]: "done" }));
       } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
         setPhase((p) => ({ ...p, [def.id]: "error" }));
-        toast.error(`${def.title}: ${e instanceof Error ? e.message : String(e)}`);
+        setFailMsg((p) => ({ ...p, [def.id]: msg }));
+        toast.error(`${def.title}: ${msg}`);
         setCommitting(false);
         return;   // 한 테이블 실패 시 중단 — 나머지는 사용자가 재시도
       }
@@ -264,12 +278,19 @@ export default function SalesIngestClient() {
                   확정 시 <b>{res.parsed.years.join(", ")}</b>년 행만 삭제 후 재삽입 (그 외 과거 연도 보존)
                 </p>
               )}
+              {res?.ok && res.parsed.meta && def.periodField === "ym" && <DaysNote meta={res.parsed.meta} />}
+              {res?.ok && res.parsed.meta && <SheetCheckNote meta={res.parsed.meta} />}
               {res && !res.ok && (
                 <div className="mt-1 border-[2px] border-rose-500 bg-rose-50 px-2.5 py-1.5 text-[12px] font-bold text-rose-700">⚠ {res.error}</div>
               )}
               {ph && (
                 <div className={`mt-1 text-[12px] font-extrabold ${ph === "done" ? "text-emerald-700" : ph === "error" ? "text-rose-700" : "text-[#0a0a0a]/70"}`}>
                   {ph === "done" ? "✅ 적재 완료" : ph === "error" ? "❌ 실패" : `⏳ 적재중 ${won(prog ?? 0)}행…`}
+                </div>
+              )}
+              {ph === "error" && failMsg[def.id] && (
+                <div className="mt-1 border-[2px] border-rose-500 bg-rose-50 px-2.5 py-1.5 text-[11.5px] font-bold text-rose-700 break-all">
+                  사유: {failMsg[def.id]}
                 </div>
               )}
             </div>
@@ -306,5 +327,41 @@ export default function SalesIngestClient() {
         일부 파일만 올려 해당 데이터셋만 갱신할 수도 있습니다.
       </p>
     </div>
+  );
+}
+
+/** 당월 파일 일수 인식 결과 (3) — 확정 전에 눈으로 확인 */
+/** R7: 매출비교 시트 vs 평당 시트 대조 — 평소 ±0.2% 안팎은 정보, 1% 넘으면 경고. */
+function SheetCheckNote({ meta }: { meta: OfflineMeta }) {
+  if (meta.salesCheck.length === 0 && meta.warnings.length === 0) return null;
+  return (
+    <>
+      {meta.salesCheck.length > 0 && (
+        <p className="mt-0.5 text-[10.5px] font-bold text-[#0a0a0a]/55">
+          🔎 시트 대조(매출비교 vs 평당):{" "}
+          {meta.salesCheck.map((c) => `${c.label} ${c.gapPct > 0 ? "+" : ""}${c.gapPct}%`).join(" · ")}
+          {" "}— 저장은 매출비교 시트 기준
+        </p>
+      )}
+      {meta.warnings.map((w, i) => (
+        <p key={i} className="mt-1 border-[2px] border-amber-500 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900">⚠ {w}</p>
+      ))}
+    </>
+  );
+}
+
+function DaysNote({ meta }: { meta: OfflineMeta }) {
+  const ok = meta.days != null;
+  return (
+    <p className={`mt-1 text-[11px] font-bold ${ok ? "text-[#0a0a0a]/65" : "text-rose-700"}`}>
+      {ok ? (
+        <>
+          📅 인식된 일수: <b className="text-[#0a0a0a]">{meta.days}일</b> ({meta.source})
+          {meta.partialRows > 0 && <> · 영업일이 더 적은 행 {meta.partialRows}개는 행별 일수 적용</>}
+        </>
+      ) : (
+        <>⚠ 일수를 찾지 못했습니다 — 그 달 말일로 계산됩니다. 일평당매출이 실제보다 낮게 나올 수 있으니 파일을 확인하세요.</>
+      )}
+    </p>
   );
 }

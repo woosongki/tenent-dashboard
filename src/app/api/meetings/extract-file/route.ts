@@ -18,7 +18,7 @@ export async function POST(req: NextRequest) {
   if (!g.ok) return g.response;
   const { user } = g;
 
-  const limited = rateLimit(`meetings-extract:${user.id}`, { limit: 20, windowMs: 60_000 });
+  const limited = await rateLimit(`meetings-extract:${user.id}`, { limit: 20, windowMs: 60_000 });
   if (limited) {
     return Response.json(
       { error: limited.message },

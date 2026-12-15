@@ -7,11 +7,13 @@ import AppFooter from "@/components/ui/AppFooter";
 import { SPACE } from "@/lib/tokens";
 import { getCalendar52Meta } from "@/lib/calendar52";
 import { getCalendarWeeksForOrg, buildPopupMatches } from "@/lib/calendarWeeks";
-import { getPopupContacts } from "@/lib/popupContacts";
+import { loadPopupContacts } from "@/lib/popupContacts.server";
 import { getCalendarAssignments } from "@/lib/calendarAssignments";
 import CalendarBoard from "./_components/CalendarBoard";
 import IntensityHeatmap from "./_components/IntensityHeatmap";
 import SectionCard from "@/components/ui/SectionCard";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 
 export const metadata: Metadata = { title: "52주 캘린더 — lifestyle" };
 
@@ -33,8 +35,9 @@ export default async function CalendarPage() {
 
   const { weeks, source } = await getCalendarWeeksForOrg(orgId);
   const meta              = getCalendar52Meta();
-  const matches           = buildPopupMatches(weeks);
-  const contacts          = getPopupContacts();
+  const contactsLoad      = await loadPopupContacts();
+  const contacts          = contactsLoad.records;
+  const matches           = buildPopupMatches(weeks, contacts);
   const assignments       = orgId ? await getCalendarAssignments(orgId) : {};
 
   // 매칭 + 직접배정 합산 통계
@@ -62,6 +65,7 @@ export default async function CalendarPage() {
               (source === "db" ? "DB 편집" : "시드")
             }
           />
+          <LoadWarnings warnings={[contactsLoad.error, ...getLoadWarnings()]} />
 
           <SectionCard
             eyebrow="OVERVIEW"

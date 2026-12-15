@@ -1,8 +1,7 @@
-// 💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판 (Desktop CSV)
-// scripts/import-popup-contacts.mjs 로 src/data/popup-contacts.json 생성.
-// 외부 DB 의존 없이 빌드 타임 정적 데이터로 사용.
-
-import data from "@/data/popup-contacts.json";
+// 💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판 — 타입·상수(클라이언트 공용).
+// 데이터는 Supabase popup_contacts (개인정보 → 저장소에 두지 않음).
+// 서버 조회: @/lib/popupContacts.server (loadPopupContacts / getPopupContacts)
+// 갱신: node scripts/import-popup-contacts.mjs → 생성된 시드 SQL 을 SQL Editor 에 실행.
 
 export type PopupStage =
   | "미확보"
@@ -40,27 +39,6 @@ export interface PopupContact {
   newManager: string | null;
 }
 
-interface Payload {
-  source: string;
-  importedAt: string;
-  count: number;
-  records: PopupContact[];
-}
-
-const payload = data as Payload;
-
-export function getPopupContacts(): PopupContact[] {
-  return payload.records;
-}
-
-export function getPopupContactsMeta() {
-  return { source: payload.source, importedAt: payload.importedAt, count: payload.count };
-}
-
-export function getPopupContactCount(): number {
-  return payload.count;
-}
-
 export const STAGE_ORDER: PopupStage[] = [
   "미확보",
   "컨택포인트 확보",
@@ -68,25 +46,6 @@ export const STAGE_ORDER: PopupStage[] = [
   "조건 협의",
   "확정",
 ];
-
-export function getPopupStageBreakdown(): Record<string, number> {
-  const acc: Record<string, number> = {};
-  for (const s of STAGE_ORDER) acc[s] = 0;
-  for (const r of payload.records) {
-    if (!r.stage) continue;
-    acc[r.stage] = (acc[r.stage] ?? 0) + 1;
-  }
-  return acc;
-}
-
-export function getPopupFieldBreakdown(): Record<string, number> {
-  const acc: Record<string, number> = {};
-  for (const r of payload.records) {
-    if (!r.field) continue;
-    acc[r.field] = (acc[r.field] ?? 0) + 1;
-  }
-  return acc;
-}
 
 export const STAGE_BADGE: Record<string, string> = {
   "확정":            "bg-emerald-50 text-emerald-700 border-emerald-200",

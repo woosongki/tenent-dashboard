@@ -1,12 +1,10 @@
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { createClient } from "@/lib/supabase/server";
-import {
-  getVacancyRows,
-  getVacancyMeta,
-  getVacancyResolvedCount,
-  isResolvedRow,
-} from "@/lib/vacancy";
+import { isResolvedRow } from "@/lib/vacancy";
+import { loadVacancy } from "@/lib/vacancy.server";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 import VacancyTable from "./_components/VacancyTable";
 import TopBar from "@/components/layout/TopBar";
 import PageHeader from "@/components/ui/PageHeader";
@@ -20,9 +18,7 @@ export default async function VacancyPage() {
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) redirect("/login");
 
-  const rows = getVacancyRows();
-  const meta = getVacancyMeta();
-  const resolvedCount = getVacancyResolvedCount();
+  const { records: rows, meta, resolvedCount } = await loadVacancy();
 
   // 진척 단계별 카운트
   const byStage = rows.reduce<Record<string, number>>((acc, r) => {
@@ -49,8 +45,9 @@ export default async function VacancyPage() {
             eyebrow="VACANCY"
             title="공실해결"
             subtitle="공실 발생 자리의 대안 브랜드 진척 현황 — 담당 카테고리가 리징·리빙이고 진척사항이 3·4단계인 건이 KPI 대상."
-            meta={`데이터 출처: ${meta.source}`}
+            meta={`데이터 출처: ${meta.source}${meta.origin === "db" ? " (업로드)" : " (저장소 기본값)"}`}
           />
+          <LoadWarnings warnings={getLoadWarnings()} />
 
           {/* ── 상단 KPI ── */}
           <div className="grid grid-cols-2 gap-5 sm:grid-cols-4">

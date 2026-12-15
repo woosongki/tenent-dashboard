@@ -7,7 +7,7 @@
 
 import data from "@/data/calendar52.json";
 import seasonsData from "@/data/calendar52-seasons.json";
-import { getPopupContacts, type PopupContact } from "./popupContacts";
+import type { PopupContact } from "./popupContacts";
 
 export type Intensity = "high" | "mid" | "low";
 
@@ -62,36 +62,6 @@ export interface CalendarMatch {
   contact: PopupContact;
   /** popup section의 어느 문자열에서 매칭됐는지(중복 표시용) */
   hitIn: string;
-}
-
-export function buildCalendarPopupMatches(): Record<number, CalendarMatch[]> {
-  const contacts = getPopupContacts();
-  // 매칭 정확도를 위해 2자 이상 brand만, 또 매우 흔한 단어 컷
-  const STOPWORDS = new Set(["팝업", "스토어", "프로젝트", "브랜드", "판매", "체험", "전시", "부스", "행사"]);
-  const candidates = contacts
-    .map((c) => ({ c, key: (c.brand ?? "").trim() }))
-    .filter((x) => x.key.length >= 2 && !STOPWORDS.has(x.key));
-
-  const result: Record<number, CalendarMatch[]> = {};
-  for (const w of payload.records) {
-    const seen = new Set<number>();
-    const matches: CalendarMatch[] = [];
-    const haystack = w.popups.map((p) => p.text).join("\n");
-    if (!haystack) continue;
-    for (const { c, key } of candidates) {
-      if (seen.has(c.no)) continue;
-      // 단순 includes — 빠르고 충분히 정확. 영문은 대소문자 무시.
-      if (
-        haystack.includes(key) ||
-        (/^[a-zA-Z0-9 .&-]+$/.test(key) && haystack.toLowerCase().includes(key.toLowerCase()))
-      ) {
-        seen.add(c.no);
-        matches.push({ contact: c, hitIn: key });
-      }
-    }
-    if (matches.length > 0) result[w.index] = matches;
-  }
-  return result;
 }
 
 export const INTENSITY_COLOR: Record<Intensity, { dot: string; bg: string; text: string }> = {

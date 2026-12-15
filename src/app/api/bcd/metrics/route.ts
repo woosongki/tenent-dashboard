@@ -23,7 +23,7 @@ export async function POST(req: NextRequest) {
   const g = await requireRole("owner", "admin");
   if (!g.ok) return g.response;
 
-  const limited = rateLimit(`bcd-metrics:${g.user.id}`, { limit: 60, windowMs: 60_000 });
+  const limited = await rateLimit(`bcd-metrics:${g.user.id}`, { limit: 60, windowMs: 60_000 });
   if (limited) {
     return Response.json(
       { error: limited.message },

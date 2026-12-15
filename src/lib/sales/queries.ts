@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
 import { cumDays, daysInMonth } from "./periods";
 import type { SalesStoreMeta, AggRow, GroupSummary, Grade } from "./types";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 // ── 기간 유틸 ──
 function prevYearYm(ym: string): string {
@@ -133,287 +134,9 @@ export function summarizeBy(
   return out.sort((a, b) => b.s - a.s);
 }
 
-// ── 온라인(당월) 집계 ──
-export interface OnlineRank {
-  key: string;        // 브랜드명 또는 지점명
-  cat?: string;       // 브랜드 랭킹일 때 복종
-  s: number;          // 당월 매출
-  ps: number;         // 전년동월 매출
-  yoyPct: number;
-  closed?: boolean;   // 퇴점: 전년 실적만 있고 올해 매출 없음
-  byChannel: { channel: string; s: number }[];  // 채널별 (당월)
-  bySub?: { key: string; s: number; closed?: boolean }[];   // 하위 분해 (브랜드→지점 등), closed=하위 단위 퇴점
-}
-
-/** 하위(지점/브랜드) 분해 — 올해 매출 + 전년에만 있던 항목(퇴점) 합쳐 정렬 */
-function buildSub(curSub: Map<string, number>, prevSub?: Map<string, number>): { key: string; s: number; closed?: boolean }[] {
-  const keys = new Set<string>([...curSub.keys(), ...(prevSub?.keys() ?? [])]);
-  return [...keys].map((key) => {
-    const s = curSub.get(key) ?? 0;
-    const ps = prevSub?.get(key) ?? 0;
-    return s === 0 && ps > 0 ? { key, s, closed: true } : { key, s };
-  }).sort((a, b) => b.s - a.s);
-}
-
-interface OnlineRow { cat: string; brand: string; store: string; channel: string; ym: string; sales: number; }
-
-// 26년 6월 ERP 익스포트부터 등장한 세분화 분류를 누적탭 기존 프레임으로 흡수.
-// Why: 누적(8번) 파일은 아직 옛 분류를 쓰는 상태에서, 당월(9번)만 새 분류가 들어오면
-// 두 탭의 채널/복종 행 구성이 달라져 사용자 혼란. 데이터는 보존하고 표시만 통합.
-// How to apply: fetchOnline/fetchOnlineCum 응답 행에 일괄 적용.
-const ONLINE_CHANNEL_ALIAS: Record<string, string> = {
-  "패션플러스(중간정산)": "패션플러스",
-};
-const ONLINE_CAT_ALIAS: Record<string, string> = {
-  "아동특(온)": "아동의류(특정매입)",
-  "스포츠특(온)": "스포츠(특정)NC",
-  "잡화특(온)": "잡화(특정매입)",
-  "캐주얼특(온)": "캐쥬얼(특정매입)",
-  "숙녀특(온)": "여성의류(특정)NC",
-  "영캐특(온)": "영캐쥬얼(특정)2001",
-  "신사특(온)": "남성의류(특정매입)",
-};
-function normalizeOnline<R extends { cat: string; channel: string }>(r: R): R {
-  return {
-    ...r,
-    cat: ONLINE_CAT_ALIAS[r.cat] ?? r.cat,
-    channel: ONLINE_CHANNEL_ALIAS[r.channel] ?? r.channel,
-  };
-}
-
-async function fetchOnline(yms: string[]): Promise<OnlineRow[]> {
-  const supabase = createServiceClient();
-  // 페이지네이션 (Supabase 기본 1000행 제한 회피)
-  const all: OnlineRow[] = [];
-  let from = 0;
-  const PAGE = 1000;
-  for (;;) {
-    const { data, error } = await supabase
-      .from("sales_online_monthly")
-      .select("cat,brand,store,channel,ym,sales")
-      .in("ym", yms)
-      .order("id", { ascending: true })   // 안정 정렬 — range 페이징 누락/중복 방지
-      .range(from, from + PAGE - 1);
-    if (error) throw new Error(`sales_online_monthly: ${error.message}`);
-    all.push(...((data ?? []) as OnlineRow[]).map(normalizeOnline));
-    if (!data || data.length < PAGE) break;
-    from += PAGE;
-  }
-  return all;
-}
-
-/**
- * 온라인 당월 집계 — 브랜드 랭킹 + 지점 랭킹 (전년동월비 포함)
- * @param ym 당월 'YYYY-MM'  @param prevYm 전년동월 'YYYY-MM'
- */
-async function getOnlineMonthImpl(ym: string, prevYm: string) {
-  const rows = await fetchOnline([ym, prevYm]);
-
-  function rank(
-    keyOf: (r: OnlineRow) => string, withCat: boolean,
-    subOf?: (r: OnlineRow) => string,
-  ): OnlineRank[] {
-    const cur = new Map<string, { s: number; cat: string; ch: Map<string, number>; sub: Map<string, number> }>();
-    const prev = new Map<string, { s: number; cat: string }>();
-    const prevSub = new Map<string, Map<string, number>>();   // 전년 하위(지점/브랜드) — 하위 퇴점 노출용
-    for (const r of rows) {
-      const k = keyOf(r);
-      if (r.ym === ym) {
-        const e = cur.get(k) ?? { s: 0, cat: r.cat, ch: new Map(), sub: new Map() };
-        e.s += r.sales;
-        e.ch.set(r.channel, (e.ch.get(r.channel) ?? 0) + r.sales);
-        if (subOf) { const sk = subOf(r); e.sub.set(sk, (e.sub.get(sk) ?? 0) + r.sales); }
-        cur.set(k, e);
-      } else {
-        const e = prev.get(k) ?? { s: 0, cat: r.cat };
-        e.s += r.sales; prev.set(k, e);
-        if (subOf) { let m = prevSub.get(k); if (!m) { m = new Map(); prevSub.set(k, m); } const sk = subOf(r); m.set(sk, (m.get(sk) ?? 0) + r.sales); }
-      }
-    }
-    const out: OnlineRank[] = [];
-    for (const [k, e] of cur) {
-      const ps = prev.get(k)?.s ?? 0;
-      out.push({
-        key: k,
-        cat: withCat ? e.cat : undefined,
-        s: e.s, ps,
-        yoyPct: ps ? +((e.s - ps) / ps * 100).toFixed(1) : 0,
-        byChannel: [...e.ch.entries()].map(([channel, s]) => ({ channel, s })).sort((a, b) => b.s - a.s),
-        bySub: subOf ? buildSub(e.sub, prevSub.get(k)) : undefined,
-      });
-    }
-    // 퇴점: 전년에만 있고 올해 없는 항목
-    for (const [k, pv] of prev) {
-      if (cur.has(k)) continue;
-      out.push({
-        key: k, cat: withCat ? pv.cat : undefined,
-        s: 0, ps: pv.s, yoyPct: -100, closed: true,
-        byChannel: [], bySub: subOf ? [] : undefined,
-      });
-    }
-    return out.sort((a, b) => b.s - a.s);
-  }
-
-  // 채널 / 복종 전체 합계 (당월/전년)
-  const chTotals = new Map<string, { s: number; ps: number }>();
-  const catTotals = new Map<string, { s: number; ps: number }>();
-  for (const r of rows) {
-    const ch = chTotals.get(r.channel) ?? { s: 0, ps: 0 };
-    const ca = catTotals.get(r.cat) ?? { s: 0, ps: 0 };
-    if (r.ym === ym) { ch.s += r.sales; ca.s += r.sales; }
-    else { ch.ps += r.sales; ca.ps += r.sales; }
-    chTotals.set(r.channel, ch); catTotals.set(r.cat, ca);
-  }
-
-  const total = rows.filter((r) => r.ym === ym).reduce((t, r) => t + r.sales, 0);
-  const prevTotal = rows.filter((r) => r.ym === prevYm).reduce((t, r) => t + r.sales, 0);
-
-  return {
-    ym, prevYm, total, prevTotal,
-    yoyPct: prevTotal ? +((total - prevTotal) / prevTotal * 100).toFixed(1) : 0,
-    brands: rank((r) => r.brand, true, (r) => r.store),   // 브랜드 → 지점 분해
-    stores: rank((r) => r.store, false, (r) => r.brand),  // 지점 → 브랜드 분해
-    channels: [...chTotals.entries()]
-      .map(([channel, v]) => ({ channel, ...v, yoyPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0 }))
-      .sort((a, b) => b.s - a.s),
-    cats: [...catTotals.entries()]
-      .map(([cat, v]) => ({ cat, ...v, yoyPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0 }))
-      .sort((a, b) => b.s - a.s),
-  };
-}
-
-/** 온라인 가용 월 목록 (최신순) — order로 확정 선택, 1000행 제한 영향 없음 */
-export async function getOnlineMeta() {
-  const supabase = createServiceClient();
-  // 최신 월
-  const { data: latest } = await supabase
-    .from("sales_online_monthly").select("ym").order("ym", { ascending: false }).limit(1);
-  // 가장 오래된 월
-  const { data: earliest } = await supabase
-    .from("sales_online_monthly").select("ym").order("ym", { ascending: true }).limit(1);
-  const max = latest?.[0]?.ym ?? null;
-  const min = earliest?.[0]?.ym ?? null;
-  // 구간 내 distinct는 별도 필요 없음 — 현재 UI는 최신월만 사용
-  const yms = max ? (min && min !== max ? [max, min] : [max]) : [];
-  return { yms, hasData: !!max };
-}
-
-// ── 온라인 누적 (연 단위, 8번 탭) ──
-interface OnlineCumRow { cat: string; brand: string; store: string; channel: string; year: string; sales: number; }
-
-async function fetchOnlineCum(years: string[]): Promise<OnlineCumRow[]> {
-  const supabase = createServiceClient();
-  const all: OnlineCumRow[] = [];
-  let from = 0;
-  const PAGE = 1000;
-  for (;;) {
-    const { data, error } = await supabase
-      .from("sales_online_cum")
-      .select("cat,brand,store,channel,year,sales")
-      .in("year", years)
-      .order("id", { ascending: true })   // 안정 정렬 — range 페이징 누락/중복 방지
-      .range(from, from + PAGE - 1);
-    if (error) throw new Error(`sales_online_cum: ${error.message}`);
-    all.push(...((data ?? []) as OnlineCumRow[]).map(normalizeOnline));
-    if (!data || data.length < PAGE) break;
-    from += PAGE;
-  }
-  return all;
-}
-
-// 누적에서 제외할 채널 (운영 종료/미사용 — 데이터가 들어와도 무시)
-// "지정되지 않음": 채널 미지정 잡행 — 당월 ETL은 이미 거름. 누적도 동일하게 제외해서 두 탭 표시 일치.
-const EXCLUDED_CUM_CHANNELS = new Set(["옥션", "G마켓", "지정되지 않음"]);
-
-/**
- * 온라인 누적 집계 — 브랜드/지점 랭킹 (전년 누적비)
- * @param year '2026'  @param prevYear '2025'
- */
-async function getOnlineCumulativeImpl(year: string, prevYear: string) {
-  const rows = (await fetchOnlineCum([year, prevYear]))
-    .filter((r) => !EXCLUDED_CUM_CHANNELS.has(r.channel));
-
-  function rank(
-    keyOf: (r: OnlineCumRow) => string, withCat: boolean,
-    subOf?: (r: OnlineCumRow) => string,
-  ): OnlineRank[] {
-    const cur = new Map<string, { s: number; cat: string; ch: Map<string, number>; sub: Map<string, number> }>();
-    const prev = new Map<string, { s: number; cat: string }>();
-    const prevSub = new Map<string, Map<string, number>>();   // 전년 하위 — 하위 퇴점 노출용
-    for (const r of rows) {
-      const k = keyOf(r);
-      if (r.year === year) {
-        const e = cur.get(k) ?? { s: 0, cat: r.cat, ch: new Map(), sub: new Map() };
-        e.s += r.sales;
-        e.ch.set(r.channel, (e.ch.get(r.channel) ?? 0) + r.sales);
-        if (subOf) { const sk = subOf(r); e.sub.set(sk, (e.sub.get(sk) ?? 0) + r.sales); }
-        cur.set(k, e);
-      } else {
-        const e = prev.get(k) ?? { s: 0, cat: r.cat };
-        e.s += r.sales; prev.set(k, e);
-        if (subOf) { let m = prevSub.get(k); if (!m) { m = new Map(); prevSub.set(k, m); } const sk = subOf(r); m.set(sk, (m.get(sk) ?? 0) + r.sales); }
-      }
-    }
-    const out: OnlineRank[] = [];
-    for (const [k, e] of cur) {
-      const ps = prev.get(k)?.s ?? 0;
-      out.push({
-        key: k, cat: withCat ? e.cat : undefined,
-        s: e.s, ps, yoyPct: ps ? +((e.s - ps) / ps * 100).toFixed(1) : 0,
-        byChannel: [...e.ch.entries()].map(([channel, s]) => ({ channel, s })).sort((a, b) => b.s - a.s),
-        bySub: subOf ? buildSub(e.sub, prevSub.get(k)) : undefined,
-      });
-    }
-    // 퇴점: 전년에만 있고 올해 없는 항목
-    for (const [k, pv] of prev) {
-      if (cur.has(k)) continue;
-      out.push({
-        key: k, cat: withCat ? pv.cat : undefined,
-        s: 0, ps: pv.s, yoyPct: -100, closed: true,
-        byChannel: [], bySub: subOf ? [] : undefined,
-      });
-    }
-    return out.sort((a, b) => b.s - a.s);
-  }
-
-  const chTotals = new Map<string, { s: number; ps: number }>();
-  const catTotals = new Map<string, { s: number; ps: number }>();
-  for (const r of rows) {
-    const ch = chTotals.get(r.channel) ?? { s: 0, ps: 0 };
-    const ca = catTotals.get(r.cat) ?? { s: 0, ps: 0 };
-    if (r.year === year) { ch.s += r.sales; ca.s += r.sales; }
-    else { ch.ps += r.sales; ca.ps += r.sales; }
-    chTotals.set(r.channel, ch); catTotals.set(r.cat, ca);
-  }
-  const total = rows.filter((r) => r.year === year).reduce((t, r) => t + r.sales, 0);
-  const prevTotal = rows.filter((r) => r.year === prevYear).reduce((t, r) => t + r.sales, 0);
-
-  return {
-    year, prevYear, total, prevTotal,
-    yoyPct: prevTotal ? +((total - prevTotal) / prevTotal * 100).toFixed(1) : 0,
-    brands: rank((r) => r.brand, true, (r) => r.store),
-    stores: rank((r) => r.store, false, (r) => r.brand),
-    channels: [...chTotals.entries()]
-      .map(([channel, v]) => ({ channel, ...v, yoyPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0 }))
-      .sort((a, b) => b.s - a.s),
-    cats: [...catTotals.entries()]
-      .map(([cat, v]) => ({ cat, ...v, yoyPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0 }))
-      .sort((a, b) => b.s - a.s),
-  };
-}
-
-/** 온라인 누적 가용 연도 (최신순) — order로 확정 선택 */
-export async function getOnlineCumMeta() {
-  const supabase = createServiceClient();
-  const { data: latest } = await supabase
-    .from("sales_online_cum").select("year").order("year", { ascending: false }).limit(1);
-  const { data: earliest } = await supabase
-    .from("sales_online_cum").select("year").order("year", { ascending: true }).limit(1);
-  const max = latest?.[0]?.year ?? null;
-  const min = earliest?.[0]?.year ?? null;
-  const years = max ? (min && min !== max ? [max, min] : [max]) : [];
-  return { years, hasData: !!max };
-}
+// ── 온라인(당월·누적) — E4 분리: ./queries.online.ts ──
+export { getOnlineMeta, getOnlineCumMeta, type OnlineRank } from "./queries.online";
+import { getOnlineMonthImpl, getOnlineCumulativeImpl } from "./queries.online";
 
 // ── 오프라인 매출 (5번 누적 / 6번 당월) — 매출+이익 ──
 export interface OffSub {
@@ -427,6 +150,7 @@ export interface OffSub {
   dppSales: number;               // 일평당매출 (당기)
   prevDppSales: number;           // 일평당매출 (전기)
   dppSalesGrowthPct: number;      // 일평당매출 성장율 %
+  unmatchedPct?: number;          // 면적 미매칭 매출 비중 % (일평당 계산에서 제외된 몫)
   storeCnt: number;               // 매장수(참고)
   closed?: boolean;               // 퇴점: 전년 실적만 있고 올해 매출 없음
 }
@@ -442,6 +166,7 @@ export interface OffRank {
   dppSales: number;               // 일평당매출 (당기, 매출/면적합)
   prevDppSales: number;           // 일평당매출 (전기)
   dppSalesGrowthPct: number;      // 일평당매출 성장율 % — 면적변화 제거된 좌판효율 변화
+  unmatchedPct?: number;          // 면적 미매칭 매출 비중 % (일평당 계산에서 제외된 몫)
   closed?: boolean;               // 퇴점: 전년 실적만 있고 올해 매출 없음
   bySub?: OffSub[];
 }
@@ -451,7 +176,7 @@ export interface OffOthers {
   brands: OffRank[]; stores: OffRank[]; detailBrands: OffRank[];
 }
 
-interface OffRow { division: string; cat: string; brand: string; store: string; sales: number; gp: number; area_raw: number; store_cnt: number; days: number | null; }
+interface OffRow { division: string; cat: string; brand: string; store: string; sales: number; gp: number; area_raw: number; store_cnt: number; days: number | null; area_py?: number; }
 
 async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col: "year" | "ym", periods: string[]): Promise<(OffRow & { p: string })[]> {
   const supabase = createServiceClient();
@@ -478,7 +203,8 @@ async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col:
   // 누적과 동일한 "평·일" 단위로 맞춘다. 우선순위: r.days(파일 "N일누적") → daysInMonth(ym) 캘린더 말일.
   // 6일누적처럼 부분 영업 지점을 반영해야 dpp매출이 실제(94k) 대로 나옴.
   if (table === "sales_offline_month") {
-    for (const r of all) r.area_raw = (r.area_raw ?? 0) * (r.days ?? daysInMonth(r.p));
+    // area_py = 원래 면적(평) — 행별 영업일수가 다를 때도 화면의 '전용면적'은 실제 평으로 보이게.
+    for (const r of all) { r.area_py = r.area_raw ?? 0; r.area_raw = (r.area_raw ?? 0) * (r.days ?? daysInMonth(r.p)); }
   }
   return all;
 }
@@ -486,26 +212,29 @@ async function fetchOff(table: "sales_offline_cum" | "sales_offline_month", col:
 /** 한 행 묶음(filtered)에 대한 전체 집계 — 본류/그외 동일 로직 재사용 */
 function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: string, days: number) {
   // parea = 전기 면적·일. cur/prev 를 함께 잡아 일평당매출 성장율까지 계산.
-  type SubAgg = { s: number; g: number; ps: number; pg: number; area: number; parea: number; cnt: number };
+  // sA/psA = 면적이 매칭된 행의 매출만 (R3) — 면적 0 행의 매출까지 분자에 넣으면 일평당이 부풀려진다.
+  type SubAgg = { s: number; g: number; ps: number; pg: number; area: number; parea: number; cnt: number; apy: number; papy: number; sA: number; psA: number };
+  const pct1 = (part: number, whole: number) => whole > 0 ? Math.round(part / whole * 1000) / 10 : 0;
   // 일평당매출 성장율 = (dpp - prevDpp) / prevDpp * 100. prevDpp=0(신규)이면 0으로 두고 UI에서 "신규" 표기.
   const growthDpp = (dpp: number, prev: number) => prev ? +((dpp - prev) / prev * 100).toFixed(1) : 0;
   // keyOf: 그룹 키, labelOf: 표시명(없으면 키와 동일)
   function rank(keyOf: (r: OffRow) => string, withCat: boolean, subOf?: (r: OffRow) => string, labelOf?: (r: OffRow) => string): OffRank[] {
-    const c = new Map<string, { s: number; g: number; area: number; parea: number; label: string; cat: string; division: string; sub: Map<string, SubAgg> }>();
-    const p = new Map<string, { s: number; g: number; area: number; label: string; cat: string; division: string }>();
+    const c = new Map<string, { s: number; g: number; area: number; parea: number; sA: number; label: string; cat: string; division: string; sub: Map<string, SubAgg> }>();
+    const p = new Map<string, { s: number; g: number; area: number; sA: number; label: string; cat: string; division: string }>();
     const subEnsure = (m: Map<string, SubAgg>, sk: string) => {
-      let e = m.get(sk); if (!e) { e = { s: 0, g: 0, ps: 0, pg: 0, area: 0, parea: 0, cnt: 0 }; m.set(sk, e); } return e;
+      let e = m.get(sk); if (!e) { e = { s: 0, g: 0, ps: 0, pg: 0, area: 0, parea: 0, cnt: 0, apy: 0, papy: 0, sA: 0, psA: 0 }; m.set(sk, e); } return e;
     };
     for (const r of filtered) {
       const k = keyOf(r);
       if (r.p === cur) {
-        const e = c.get(k) ?? { s: 0, g: 0, area: 0, parea: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division, sub: new Map() };
-        e.s += r.sales; e.g += r.gp; e.area += r.area_raw;
-        if (subOf) { const se = subEnsure(e.sub, subOf(r)); se.s += r.sales; se.g += r.gp; se.area += r.area_raw; se.cnt += r.store_cnt; }
+        const e = c.get(k) ?? { s: 0, g: 0, area: 0, parea: 0, sA: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division, sub: new Map() };
+        const sA = r.area_raw > 0 ? r.sales : 0;
+        e.s += r.sales; e.g += r.gp; e.area += r.area_raw; e.sA += sA;
+        if (subOf) { const se = subEnsure(e.sub, subOf(r)); se.s += r.sales; se.g += r.gp; se.area += r.area_raw; se.apy += r.area_py ?? 0; se.cnt += r.store_cnt; se.sA += sA; }
         c.set(k, e);
       } else if (r.p === prev) {
-        const e = p.get(k) ?? { s: 0, g: 0, area: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division };
-        e.s += r.sales; e.g += r.gp; e.area += r.area_raw;
+        const e = p.get(k) ?? { s: 0, g: 0, area: 0, sA: 0, label: labelOf ? labelOf(r) : k, cat: r.cat, division: r.division };
+        e.s += r.sales; e.g += r.gp; e.area += r.area_raw; if (r.area_raw > 0) e.sA += r.sales;
         p.set(k, e);
         // 하위(지점)의 전년 값도 누적 — 성장 계산용 (cur 그룹에 미리 있을 수도, 없을 수도)
       }
@@ -519,13 +248,13 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
       const k = keyOf(r);
       const e = c.get(k); if (!e) continue;
       const se = subEnsure(e.sub, subOf(r));
-      se.ps += r.sales; se.pg += r.gp; se.parea += r.area_raw;
+      se.ps += r.sales; se.pg += r.gp; se.parea += r.area_raw; se.papy += r.area_py ?? 0; if (r.area_raw > 0) se.psA += r.sales;
     }
     const out: OffRank[] = [];
     for (const [k, e] of c) {
-      const pv = p.get(k) ?? { s: 0, g: 0, area: 0 };
-      const dppSales = e.area ? Math.round(e.s / e.area) : 0;
-      const prevDppSales = e.parea ? Math.round(pv.s / e.parea) : 0;
+      const pv = p.get(k) ?? { s: 0, g: 0, area: 0, sA: 0 };
+      const dppSales = e.area ? Math.round(e.sA / e.area) : 0;
+      const prevDppSales = e.parea ? Math.round(pv.sA / e.parea) : 0;
       out.push({
         key: e.label, cat: withCat ? e.cat : undefined, division: withCat ? e.division : undefined,
         s: e.s, ps: pv.s, g: e.g, pg: pv.g,
@@ -535,18 +264,21 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
         dppSales,
         prevDppSales,
         dppSalesGrowthPct: growthDpp(dppSales, prevDppSales),
+        unmatchedPct: pct1(e.s - e.sA, e.s),
         bySub: subOf ? [...e.sub.entries()].map(([key, v]) => {
-          const dpp = v.area ? Math.round(v.s / v.area) : 0;
-          const pdpp = v.parea ? Math.round(v.ps / v.parea) : 0;
+          const dpp = v.area ? Math.round(v.sA / v.area) : 0;
+          const pdpp = v.parea ? Math.round(v.psA / v.parea) : 0;
           return {
             key, s: v.s, ps: v.ps, g: v.g, pg: v.pg,
             growthS: v.s - v.ps, growthPct: v.ps ? +((v.s - v.ps) / v.ps * 100).toFixed(1) : 0,
             growthG: v.g - v.pg, growthGPct: v.pg ? +((v.g - v.pg) / v.pg * 100).toFixed(1) : 0,
-            area: days ? Math.round(v.area / days) : 0,         // 전용면적(평)
-            prevArea: days ? Math.round(v.parea / days) : 0,    // 전용면적(평, 전기) — 평수 증가 판정
+            // 전용면적(평): 당월은 원래 평(area_py) 그대로, 누적은 평·일 ÷ 누적일수
+            area: v.apy ? Math.round(v.apy * 10) / 10 : days ? Math.round(v.area / days) : 0,
+            prevArea: v.papy ? Math.round(v.papy * 10) / 10 : days ? Math.round(v.parea / days) : 0,   // 전기 — 평수 증가 판정
             dppSales: dpp,
             prevDppSales: pdpp,
             dppSalesGrowthPct: growthDpp(dpp, pdpp),
+            unmatchedPct: pct1(v.s - v.sA, v.s),
             storeCnt: v.cnt,
             closed: v.s === 0 && v.ps > 0,                      // 지점 단위 퇴점
           };
@@ -561,8 +293,9 @@ function aggregate(filtered: (OffRow & { p: string })[], cur: string, prev: stri
         s: 0, ps: pv.s, g: 0, pg: pv.g,
         gpm: 0, yoyPct: -100, subCount: 0,
         dppSales: 0,
-        prevDppSales: pv.area ? Math.round(pv.s / pv.area) : 0,
+        prevDppSales: pv.area ? Math.round(pv.sA / pv.area) : 0,
         dppSalesGrowthPct: -100,
+        unmatchedPct: 0,
         closed: true,
         bySub: subOf ? [] : undefined,
       });
@@ -683,7 +416,7 @@ async function loadBrandGrades(): Promise<GradeMaps> {
       .from("brand_grade").select("brand,grade")
       .order("brand", { ascending: true })
       .range(from, from + PAGE - 1);
-    if (error) break;
+    if (error) { noteLoadError("브랜드 등급표", error); break; }
     data.push(...(page ?? []) as { brand: string; grade: string }[]);
     if (!page || page.length < PAGE) break;
     from += PAGE;
