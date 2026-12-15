@@ -128,13 +128,27 @@ interface PyeongVal { areaRaw: number; cnt: number; days?: number }
  * 누적 파일은 영업일수 열이 없어 한 칸씩 당겨진다. 예전엔 고정 위치(11번째 열)를 매장수로 읽어
  * 당월 파일에선 '일평당이익'이 매장수로 저장됐다. 못 찾으면 누적 레이아웃(면적 7, 매장수 10).
  */
-function pyeongCols(rows: Grid, h: number): { area: number; days: number; cnt: number } {
+function pyeongCols(rows: Grid, h: number): { area: number; days: number; cnt: number; sales: number; dpp: number } {
   for (let i = Math.max(0, h - 3); i <= h; i++) {
     const r = (rows[i] ?? []).map((v) => (typeof v === "string" ? v.replace(/\s+/g, "") : v));
     const area = r.indexOf("전용면적");
-    if (area >= 0) return { area, days: r.indexOf("영업일수"), cnt: r.indexOf("매장수") };
+    if (area >= 0) {
+      return { area, days: r.indexOf("영업일수"), cnt: r.indexOf("매장수"), sales: r.indexOf("총매출액"), dpp: r.indexOf("일평당매출") };
+    }
   }
-  return { area: 7, days: -1, cnt: 10 };
+  return { area: 7, days: -1, cnt: 10, sales: 6, dpp: -1 };
+}
+
+/**
+ * ERP 일평당매출로 영업일수 역산: 총매출 ÷ (면적 × 일평당매출).
+ * 영업일수 열도 조회기간도 없는 파일(실사례: 2026-12 13일 누적 파일)에서 일수를 얻는 방법.
+ * 정수에 가깝고(±0.05) 1~31일일 때만 인정 — 매출 0·반올림 오차 행은 버린다.
+ */
+function deriveDays(sales: number, area: number, dpp: number): number | undefined {
+  if (!(sales > 0 && area > 0 && dpp > 0)) return undefined;
+  const d = sales / (area * dpp);
+  const r = Math.round(d);
+  return r >= 1 && r <= 31 && Math.abs(d - r) <= 0.05 ? r : undefined;
 }
 
 /**
@@ -179,7 +193,10 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, PyeongVal> {
     const areaRaw = round2(Number(r[col.area] || 0) + (prev?.areaRaw ?? 0));
     const cnt = (col.cnt >= 0 ? Math.round(Number(r[col.cnt] || 0)) : 0) + (prev?.cnt ?? 0);
     // 행별 영업일수(당월 파일) — 지점·브랜드마다 2~6일처럼 다를 수 있다. 중복 행이면 큰 값.
-    const d = col.days >= 0 ? Number(r[col.days]) : NaN;
+    // 영업일수 열이 없으면 ERP 일평당매출로 역산.
+    const d = col.days >= 0
+      ? Number(r[col.days])
+      : col.dpp >= 0 ? deriveDays(Number(r[col.sales] || 0), Number(r[col.area] || 0), Number(r[col.dpp] || 0)) ?? NaN : NaN;
     const days = Number.isFinite(d) && d > 0 ? Math.max(Math.round(d), prev?.days ?? 0) : prev?.days;
     map.set(key, { areaRaw, cnt, days });
   }
@@ -243,8 +260,30 @@ function findMainSheet(wb: XLSX.WorkBook): string | undefined {
  *   3) 없으면 null → 조회 시 캘린더 말일 fallback
  * 2)가 없던 시절엔 표기를 빠뜨린 월 중간 파일(예: 12/1~12/6)이 31일로 나뉘어 일평당매출이 ~5배 낮게 나왔다.
  */
-function parseCumDays(wb: XLSX.WorkBook): number | null {
-  return parseCumDaysMarker(wb) ?? parseQueryRangeDays(wb);
+function parseCumDays(wb: XLSX.WorkBook): { days: number; source: DaysSource } | null {
+  const m = parseCumDaysMarker(wb);
+  if (m) return { days: m, source: "N일누적 표기" };
+  const q = parseQueryRangeDays(wb);
+  if (q) return { days: q, source: "조회기간" };
+  return null;
+}
+
+export type DaysSource = "N일누적 표기" | "조회기간" | "ERP 일평당 역산" | "미검출";
+/** 업로드 미리보기용 — 일수를 어디서 얻었는지 (3) */
+export interface OfflineMeta {
+  days: number | null;          // 파일 일수 (당월만, 누적은 null)
+  source: DaysSource;
+  /** 파일 일수와 다른 영업일수를 가진 행 수 (지점·브랜드별 부분 영업) */
+  partialRows: number;
+}
+
+/** 값들의 최빈값 */
+function mode(xs: number[]): number | null {
+  const m = new Map<number, number>();
+  for (const x of xs) m.set(x, (m.get(x) ?? 0) + 1);
+  let best: number | null = null, n = 0;
+  for (const [k, v] of m) if (v > n) { best = k; n = v; }
+  return best;
 }
 
 function parseQueryRangeDays(wb: XLSX.WorkBook): number | null {
@@ -288,6 +327,11 @@ function parseCumDaysMarker(wb: XLSX.WorkBook): number | null {
  * @throws 매출비교(브랜드) 시트를 찾지 못하면 에러.
  */
 export function buildOfflineRows(buf: ArrayBuffer, periodCur: string, periodPrev: string): OfflineRow[] {
+  return buildOfflineRowsWithMeta(buf, periodCur, periodPrev).rows;
+}
+
+/** buildOfflineRows + 일수 인식 정보(업로드 미리보기 표시용) */
+export function buildOfflineRowsWithMeta(buf: ArrayBuffer, periodCur: string, periodPrev: string): { rows: OfflineRow[]; meta: OfflineMeta } {
   const wb = XLSX.read(buf, { type: "array" });
   const mainSheet = findMainSheet(wb);
   if (!mainSheet) throw new Error("‘매출비교(브랜드)’ 시트를 찾지 못했습니다. 올바른 오프라인 파일인지 확인하세요.");
@@ -301,7 +345,16 @@ export function buildOfflineRows(buf: ArrayBuffer, periodCur: string, periodPrev
   const aPrevSB = pyeongByStoreBrand(aPrev);
   // 당월 파일(periodCur='YYYY-MM')만 "N일누적" 적용. 누적 파일은 이미 ERP가 평·일로 내려줌.
   const isMonth = /^\d{4}-\d{2}$/.test(periodCur);
-  const cumDays = isMonth ? parseCumDays(wb) ?? undefined : undefined;
+  // 파일 일수: N일누적 표기 → 조회기간 → (둘 다 없으면) 당기 면적 시트 행별 일수의 최빈값(ERP 일평당 역산)
+  const parsedDays = isMonth ? parseCumDays(wb) : null;
+  const rowDays = [...aCur.values()].map((v) => v.days).filter((d): d is number => d != null);
+  const derived = isMonth && !parsedDays ? mode(rowDays) : null;
+  const cumDays = parsedDays?.days ?? derived ?? undefined;
+  const meta: OfflineMeta = {
+    days: isMonth ? cumDays ?? null : null,
+    source: parsedDays?.source ?? (derived ? "ERP 일평당 역산" : "미검출"),
+    partialRows: cumDays ? rowDays.filter((d) => d < cumDays).length : 0,
+  };
 
   const rows: OfflineRow[] = [];
   for (const r of main) {
@@ -316,7 +369,7 @@ export function buildOfflineRows(buf: ArrayBuffer, periodCur: string, periodPrev
     if (r.sCur || r.gCur) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodCur, sales: r.sCur, gp: r.gCur, area_raw: pc ? pc.areaRaw : 0, store_cnt: pc ? pc.cnt : 0, days: dCur === 99 ? undefined : dCur });
     if (r.sPrev || r.gPrev) rows.push({ division: r.division, cat: r.cat, brand: r.brand, store: r.store, period: periodPrev, sales: r.sPrev, gp: r.gPrev, area_raw: pp ? pp.areaRaw : 0, store_cnt: pp ? pp.cnt : 0, days: dPrev === 99 ? undefined : dPrev });
   }
-  return rows;
+  return { rows, meta };
 }
 
 // ── 오프라인 월별 이력 (5.특정(누적)_DB 파일 → sales_offline_monthly_hist) ─

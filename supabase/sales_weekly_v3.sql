@@ -2,7 +2,8 @@
 -- SALES v3 — 주간 보고 기반 (라이프스타일 리포트 버전업)
 --
 -- 적용: Supabase SQL Editor 에 이 파일 전체를 실행. 멱등(여러 번 실행해도 안전).
---       2026-12-15 갱신(스냅샷 행별 영업일수) — 이미 실행했어도 한 번 더 실행하면 된다.
+--       2026-12-15 갱신(스냅샷 행별 영업일수, 교체 함수 DELETE 수정) — 이미 실행했어도 한 번 더 실행하면 된다.
+--       ※ 이전 버전은 교체 단계에서 "DELETE requires a WHERE clause" 로 실패했다.
 --       sales.sql · sales_ingest_v2.sql 적용 여부와 무관하게 필요한 객체를 모두 만든다.
 -- ⚠ 이 SQL을 실행하기 전에는 새 업로드 화면이 "DB 함수 없음" 오류로 멈춘다(의도된 가드).
 --
@@ -177,7 +178,8 @@ begin
   execute format('insert into public.%I (%s) select %s from public.%I', v_backup, v_bcols, v_bcols, p_table);
 
   -- 2) 원자적 교체
-  execute format('delete from public.%I', p_table);
+  -- Supabase(pg-safeupdate)는 RPC 안에서도 WHERE 없는 DELETE를 막는다 → where true (2026-12-15)
+  execute format('delete from public.%I where true', p_table);
   execute format('insert into public.%I (%s) select %s from public.%I', p_table, v_cols, v_cols, v_staging);
   get diagnostics v_count = row_count;
 
@@ -229,7 +231,8 @@ begin
   if v_cols is null then
     raise exception 'backup table not found: %', v_backup;
   end if;
-  execute format('delete from public.%I', p_table);
+  -- Supabase(pg-safeupdate)는 RPC 안에서도 WHERE 없는 DELETE를 막는다 → where true (2026-12-15)
+  execute format('delete from public.%I where true', p_table);
   execute format('insert into public.%I (%s) select %s from public.%I', p_table, v_cols, v_cols, v_backup);
   get diagnostics v_count = row_count;
   insert into public.sales_ingest_log (table_name, row_count, action, actor)

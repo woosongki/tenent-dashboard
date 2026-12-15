@@ -119,3 +119,41 @@ describe("일수 인식 (D2)", () => {
     expect(cumDays("2026", "2026-06")).toBe(181);
   });
 });
+
+describe("일수 역산 (조회기간·영업일수 열이 없는 파일, 2026-12 13일 파일 형식)", () => {
+  function wb13(): ArrayBuffer {
+    const main: Row[] = [
+      ["일매출2기간비교분석"], ["조회1(일)", "", "조회2(일)", ""], [],
+      ["", "", "", "", "", "", "총 매출액", "총 매출액", "", "매출 총 이익", "매출 총 이익"],
+      ["", "", "", "", "", "구조", "2026-12-01", "2025-12-02", "", "2026-12-01", "2025-12-02"],
+      ["구매그룹(Now:손익센터)", null, "브랜드(Now)", null, "지점(Now)", "", "KRW", "KRW", "%", "KRW", "KRW"],
+      ["전체 결과", null, null, null, null, null, 2_600_000, 2_000_000],
+      ["FAA", "모던 특정", "결과", null, null, null, 2_600_000, 2_000_000],
+      mh("R001/8227", "강서점", 1_300_000, 1_000_000),
+      mh("R001/8222", "부천점", 1_300_000, 1_000_000),
+    ];
+    // 영업일수 열 없음: 총매출액, 전용면적, 일평당매출, 일평당이익, 매장수
+    const py = (s1: number, s2: number): Row[] => [
+      ["평당매출분석(전용면적)"], ["조회(일)", ""], [],
+      ["", "", "", "", "", "", "총매출액", "전용면적", "일평당매출", "일평당이익", "매장수"],
+      ["플랜트", null, "구매그룹(Now:손익센터)", null, "브랜드", "", "KRW", "", "KRW", "KRW", ""],
+      ["8227", "강서점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", s1, 100, s1 / (100 * 13), 0, 1],
+      ["8222", "부천점", "FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", s2, 100, s2 / (100 * 7), 0, 1],   // 7일만 영업
+    ];
+    const w = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet(main), "당월매출비교(브랜드)");
+    XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet(py(1_300_000, 1_300_000)), "26년 당월평당(지점)");
+    XLSX.utils.book_append_sheet(w, XLSX.utils.aoa_to_sheet(py(1_000_000, 1_000_000)), "25년 당월평당(지점)");
+    return XLSX.write(w, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+  }
+
+  it("총매출 ÷ (면적 × 일평당매출)로 파일 일수(최빈값)·행별 일수를 얻는다", async () => {
+    const { buildOfflineRowsWithMeta } = await import("./ingest");
+    const { rows, meta } = buildOfflineRowsWithMeta(wb13(), "2026-12", "2025-12");
+    expect(meta.source).toBe("ERP 일평당 역산");
+    expect(meta.days).toBe(13);
+    expect(meta.partialRows).toBe(1);
+    expect(rows.find((r) => r.store === "강서점" && r.period === "2026-12")!.days).toBe(13);
+    expect(rows.find((r) => r.store === "부천점" && r.period === "2026-12")!.days).toBe(7);
+  });
+});
