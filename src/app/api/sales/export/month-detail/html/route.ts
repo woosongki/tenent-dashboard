@@ -7,6 +7,7 @@
 import { requireApproved } from "@/lib/auth/guards";
 import { getOfflineMeta, getOfflineMonth } from "@/lib/sales/queries";
 import { renderSalesDetailHtml, salesDetailExportFilename } from "@/lib/sales/export-detail-html";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -18,6 +19,8 @@ const OFFLINE_DIVISIONS = ["패션", "F&B", "기타"];
 export async function GET() {
   const g = await requireApproved();
   if (!g.ok) return g.response;
+  const limited = await rateLimit(`export-sales-detail:${g.user.id}`, { limit: 10, windowMs: 60_000 });
+  if (limited) return Response.json({ error: limited.message }, { status: 429 });
 
   try {
     const meta = await getOfflineMeta();

@@ -211,6 +211,7 @@ const NAV: NavGroup[] = [
     items: [
       { href: "/dashboard/admin/sales", label: "매출 데이터 갱신", icon: <IconChart />, roles: ["owner","admin"] },
       { href: "/dashboard/admin/users", label: "사용자 관리", icon: <IconUsers />, roles: ["owner","admin"] },
+      { href: "/dashboard/admin/system", label: "시스템·데이터셋", icon: <IconGauge />, roles: ["owner","admin"] },
     ],
   },
 ];

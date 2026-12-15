@@ -24,10 +24,9 @@ jobs:
       - name: Test
         run: npx vitest run
 
-      # 기존 코드에 react-hooks/set-state-in-effect 경고가 남아 있어 CI를 막지 않도록 자문(advisory)으로 실행.
-      - name: Lint (advisory)
+      # 2026-12 R6: 기존 에러 28건 정리 → 필수 검사로 전환 (새 에러가 생기면 CI 실패)
+      - name: Lint
         run: npx eslint src
-        continue-on-error: true
 
       - name: Build
         env:

@@ -1,8 +1,6 @@
-// 공실해결 — 공실 4월 3주 CSV 정적 데이터.
-// scripts/import-vacancy.mjs 가 src/data/vacancy.json 생성.
-// 외부 DB 의존 없이 빌드 타임 정적 데이터로 사용.
-
-import data from "@/data/vacancy.json";
+// 공실해결 — 타입·상수·판정(클라이언트 공용).
+// 데이터 조회는 @/lib/vacancy.server (DB 데이터셋 우선, 없으면 저장소 정적 JSON 폴백 — E1).
+// 갱신: 관리 › 데이터셋 갱신 에서 공실 CSV 업로드 (예전: scripts/import-vacancy.mjs → 커밋·배포).
 
 export interface VacancyRow {
   headquarters: string | null;
@@ -18,16 +16,6 @@ export interface VacancyRow {
   mdOpinion: string | null;    // MD 의견
 }
 
-interface Payload {
-  source: string;
-  importedAt: string;
-  count: number;
-  resolvedCount: number;
-  records: VacancyRow[];
-}
-
-const payload = data as Payload;
-
 /** 공실해결 KPI 기준 — 담당 카테고리·진척사항 */
 export const VACANCY_KPI_CATEGORIES = ["리징", "리빙"] as const;
 export const VACANCY_KPI_STAGES = ["3단계", "4단계"] as const;
@@ -35,27 +23,9 @@ export const VACANCY_KPI_STAGES = ["3단계", "4단계"] as const;
 const KPI_CATS = new Set<string>(VACANCY_KPI_CATEGORIES);
 const KPI_STAGES = new Set<string>(VACANCY_KPI_STAGES);
 
-export function getVacancyRows(): VacancyRow[] {
-  return payload.records;
-}
-
-export function getVacancyMeta() {
-  return {
-    source: payload.source,
-    importedAt: payload.importedAt,
-    count: payload.count,
-  };
-}
-
 /** 담당 카테고리 ∈ {리징, 리빙} AND 진척사항 ∈ {3단계, 4단계} */
 export function isResolvedRow(r: VacancyRow): boolean {
   return Boolean(r.category && r.stage && KPI_CATS.has(r.category) && KPI_STAGES.has(r.stage));
-}
-
-export function getVacancyResolvedCount(): number {
-  // 빌드 타임에 미리 계산된 값을 우선 사용. 없으면 런타임에 산출.
-  if (typeof payload.resolvedCount === "number") return payload.resolvedCount;
-  return payload.records.filter(isResolvedRow).length;
 }
 
 export const STAGE_BADGE: Record<string, string> = {

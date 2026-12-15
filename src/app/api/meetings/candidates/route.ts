@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   const { user } = g;
 
   // DART enrichCandidates는 후보별 1 API 호출 → 분당 30회로 제한
-  const limited = rateLimit(`meetings-candidates:${user.id}`, { limit: 30, windowMs: 60_000 });
+  const limited = await rateLimit(`meetings-candidates:${user.id}`, { limit: 30, windowMs: 60_000 });
   if (limited) {
     return Response.json(
       { error: limited.message },

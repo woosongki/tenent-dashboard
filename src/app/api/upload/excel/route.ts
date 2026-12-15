@@ -5,6 +5,7 @@ import { parseExcelBuffer, validateFile, ExcelParseError } from "@/lib/excel/par
 import { uploadExcelToStorage } from "@/lib/excel/storage";
 import { requireApproved } from "@/lib/auth/guards";
 import type { ExcelApiResponse, ParseOptions } from "@/types/excel";
+import { rateLimit } from "@/lib/rate-limit";
 
 function err(message: string, status: number, detail?: string): NextResponse<ExcelApiResponse> {
   return NextResponse.json({ ok: false, error: message, detail } as ExcelApiResponse, { status });
@@ -45,6 +46,8 @@ export async function POST(request: NextRequest): Promise<NextResponse<ExcelApiR
   // ── 1. 인증·승인 확인 ─────────────────────────────
   const g = await requireApproved();
   if (!g.ok) return err(g.response.status === 403 ? "승인 대기 중인 계정입니다." : "인증이 필요합니다.", g.response.status);
+  const limited = await rateLimit(`upload-excel:${g.user.id}`, { limit: 10, windowMs: 60_000 });
+  if (limited) return err(limited.message, 429);
   const orgId = await getOrgId(request);
   if (!orgId) {
     return err("조직 정보가 필요합니다. x-organization-id 헤더를 포함하세요.", 400);

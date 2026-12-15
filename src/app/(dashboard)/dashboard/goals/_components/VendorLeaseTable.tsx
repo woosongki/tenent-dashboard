@@ -247,6 +247,13 @@ function LeaseStatusFunnel({ rows }: { rows: VendorLeaseRow[] }) {
 // ── Main Table ───────────────────────────────────────────────
 interface Props { rows: VendorLeaseRow[] }
 
+// 렌더 중 컴포넌트 생성 금지(react-hooks/static-components) → 모듈 스코프
+function TH({ children }: { children: React.ReactNode }) {
+  return (
+    <th className="px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] whitespace-nowrap">{children}</th>
+  );
+}
+
 export default function VendorLeaseTable({ rows: initialRows }: Props) {
   const [rows, setRows]     = useState(initialRows);
   const [modalRow, setModalRow] = useState<Partial<VendorLeaseRow> | null | false>(false);
@@ -282,10 +289,6 @@ export default function VendorLeaseTable({ rows: initialRows }: Props) {
       }
     );
   }
-
-  const TH = ({ children }: { children: React.ReactNode }) => (
-    <th className="px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] whitespace-nowrap">{children}</th>
-  );
 
   return (
     <>

@@ -46,6 +46,25 @@ interface Props {
   goals: Goal[];
 }
 
+// 렌더 중 컴포넌트 생성 금지(react-hooks/static-components) → 모듈 스코프 + 정렬 상태는 props
+function SortTh({ label, k, sortKey, sortDir, onSort }: {
+  label: string; k: SortKey; sortKey: SortKey; sortDir: "asc" | "desc"; onSort: (k: SortKey) => void;
+}) {
+  return (
+    <th
+      onClick={() => onSort(k)}
+      className="cursor-pointer select-none px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] hover:text-[#0a0a0a]/80 whitespace-nowrap"
+    >
+      <span className="flex items-center gap-1">
+        {label}
+        {sortKey === k && (
+          <span className="text-violet-500">{sortDir === "asc" ? "↑" : "↓"}</span>
+        )}
+      </span>
+    </th>
+  );
+}
+
 export default function GoalsTable({ goals: initialGoals }: Props) {
   const [goals, setGoals]   = useState(initialGoals);
   const [, startTransition] = useTransition();
@@ -114,20 +133,6 @@ export default function GoalsTable({ goals: initialGoals }: Props) {
     [filtered],
   );
 
-  const SortTh = ({ label, k }: { label: string; k: SortKey }) => (
-    <th
-      onClick={() => handleSort(k)}
-      className="cursor-pointer select-none px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] hover:text-[#0a0a0a]/80 whitespace-nowrap"
-    >
-      <span className="flex items-center gap-1">
-        {label}
-        {sortKey === k && (
-          <span className="text-violet-500">{sortDir === "asc" ? "↑" : "↓"}</span>
-        )}
-      </span>
-    </th>
-  );
-
   return (
     <div className="space-y-3">
       {/* FilterBar */}
@@ -155,14 +160,14 @@ export default function GoalsTable({ goals: initialGoals }: Props) {
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-[#0a0a0a]/10 bg-[#F1ECDB]">
-                  <SortTh label="목표명"   k="title"    />
-                  <SortTh label="카테고리" k="category" />
+                  <SortTh label="목표명" k="title" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
+                  <SortTh label="카테고리" k="category" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                   <th className="px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] whitespace-nowrap">현재값</th>
                   <th className="px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] whitespace-nowrap">목표값</th>
-                  <SortTh label="달성률"   k="progress" />
+                  <SortTh label="달성률" k="progress" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                   <th className="px-4 py-3 text-left text-[11px] font-extrabold uppercase tracking-[.12em] text-[#0a0a0a] whitespace-nowrap">기간</th>
-                  <SortTh label="마감일"   k="endDate"  />
-                  <SortTh label="상태"     k="status"   />
+                  <SortTh label="마감일" k="endDate" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
+                  <SortTh label="상태" k="status" sortKey={sortKey} sortDir={sortDir} onSort={handleSort} />
                   <th className="px-4 py-3" />
                 </tr>
               </thead>

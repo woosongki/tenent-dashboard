@@ -36,7 +36,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
   if (!g.ok) return g.response;
   const { user } = g;
 
-  const limited = rateLimit(`meetings-patch:${user.id}`, { limit: 30, windowMs: 60_000 });
+  const limited = await rateLimit(`meetings-patch:${user.id}`, { limit: 30, windowMs: 60_000 });
   if (limited) {
     return Response.json(
       { error: limited.message },

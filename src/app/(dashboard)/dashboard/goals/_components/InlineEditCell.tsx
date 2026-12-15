@@ -47,13 +47,16 @@ export default function InlineEditCell({
   const inputRef = useRef<HTMLInputElement>(null);
   const [, startTransition]     = useTransition();
 
-  // 외부에서 value가 바뀌면 반영 (서버 revalidate 후)
-  useEffect(() => {
+  // 외부에서 value가 바뀌면 반영 (서버 revalidate 후) — 편집 중이 아닐 때만.
+  // effect 안 setState 대신 렌더 중 이전 값 비교 (react-hooks/set-state-in-effect)
+  const [synced, setSynced] = useState({ initialValue, editing });
+  if (synced.initialValue !== initialValue || synced.editing !== editing) {
+    setSynced({ initialValue, editing });
     if (!editing) {
       setCurrent(initialValue);
       setDraft(String(initialValue));
     }
-  }, [initialValue, editing]);
+  }
 
   const openEdit = useCallback(() => {
     setDraft(String(current));

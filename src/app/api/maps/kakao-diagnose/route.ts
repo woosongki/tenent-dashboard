@@ -19,7 +19,7 @@ export async function GET(req: NextRequest) {
   const g = await requireApproved();
   if (!g.ok) return g.response;
 
-  const limited = rateLimit(`kakao-diagnose:${g.user.id}`, { limit: 6, windowMs: 60_000 });
+  const limited = await rateLimit(`kakao-diagnose:${g.user.id}`, { limit: 6, windowMs: 60_000 });
   if (limited) {
     return Response.json({ error: limited.message }, { status: 429, headers: { "Retry-After": String(limited.retryAfter) } });
   }

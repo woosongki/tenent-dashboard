@@ -260,6 +260,19 @@ API 라우트 인증을 `src/lib/auth/guards.ts`(`requireUser`/`requireApproved`
 
 ---
 
+### ④ 운영 보강 v4 (2026-12-15) — `supabase/ops_hardening_v4.sql`
+SQL Editor 에서 1회 실행(멱등). 없으면 해당 화면에 "SQL 실행 필요" 경고가 뜬다.
+- **업체 연락처(R1)**: 저장소 JSON 을 없애고 `popup_contacts` 테이블로 이전. 데이터는 커밋하지 않는 시드 SQL 로 넣는다:
+  `node scripts/import-popup-contacts.mjs [CSV경로]` → `popupdata/popup_contacts_seed.sql`(gitignore) → SQL Editor 실행.
+  git 이력에는 옛 JSON 이 남아 있음 — 이력 정리(강제 푸시)는 사용자 승인 후 별도.
+- **월별 이력 업로드(R2)**: staging → `swap_hist_from_staging()` 원자적 교체. 위 ①의 "삭제→청크 삽입" 설명은 이제 해당 없음
+  (당월·누적·온라인은 `sales_weekly_v3.sql` 의 swap, 이력은 v4).
+- **되돌리기(E5)**: 관리 › 매출 데이터 갱신 하단 '업로드 이력 · 되돌리기'. 백업은 직전 1세대만.
+- **데이터셋(E1)**: 관리 › 시스템·데이터셋 에서 공실 CSV 업로드 → `app_datasets`. 없으면 `src/data/vacancy.json` 폴백.
+- **상태 점검·오류 기록(E6·E7)**: 같은 화면 + `/api/health`(관리자). 서버 오류는 `src/instrumentation.ts` 가 `app_error_log` 에 기록(30일).
+- **전역 레이트리밋(R5, 선택)**: Vercel 환경변수 `UPSTASH_REDIS_REST_URL`·`UPSTASH_REDIS_REST_TOKEN` 설정 시 인스턴스 간 공유. 없으면 인스턴스별.
+- **린트(R6)**: 전체 `npx eslint src` 0건 — CI 필수 검사로 전환.
+
 ## 12. 버전업 배치 2 (상권 데이터원 · 성능 · 자동수집 · CI)
 
 ### 상권분석 카테고리 비중 소스 전환 (#2)

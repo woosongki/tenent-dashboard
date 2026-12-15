@@ -206,3 +206,44 @@ end;
 $$;
 revoke all on function public.restore_month_backup_with_snap() from public, anon;
 grant execute on function public.restore_month_backup_with_snap() to authenticated, service_role;
+
+-- ── ③ E1 데이터셋(정적 JSON 대체) ──────────────────────────────────────────
+-- 예전엔 로컬 스크립트로 src/data/*.json 을 만들어 커밋·재배포해야 갱신됐다.
+-- 지금은 관리자 화면(데이터셋 갱신)에서 원본 CSV 를 올리면 여기에 저장 → 즉시 반영.
+-- 행이 없으면 화면은 저장소의 정적 JSON 으로 폴백한다. 1단계: vacancy(공실해결).
+create table if not exists public.app_datasets (
+  key        text primary key,          -- 'vacancy' 등
+  payload    jsonb not null,            -- { records: [...], resolvedCount?, ... }
+  source     text,                      -- 원본 파일명
+  row_count  integer not null default 0,
+  updated_at timestamptz not null default now(),
+  updated_by uuid
+);
+alter table public.app_datasets enable row level security;   -- 정책 없음: 서버(service_role)만
+
+-- ── ④ E7 서버 오류 기록 ────────────────────────────────────────────────────
+-- instrumentation.ts onRequestError 가 기록. 관리자 '시스템 상태' 화면에서 최근 오류 확인.
+create table if not exists public.app_error_log (
+  id         bigint generated always as identity primary key,
+  at         timestamptz not null default now(),
+  path       text,
+  method     text,
+  route      text,
+  kind       text,          -- render | route | action | proxy
+  message    text not null,
+  digest     text
+);
+create index if not exists idx_app_error_log_at on public.app_error_log (at desc);
+alter table public.app_error_log enable row level security;  -- 정책 없음: 서버(service_role)만
+
+-- 30일 지난 오류 기록 정리 (관리자 화면 열 때 서버가 호출)
+create or replace function public.prune_app_error_log()
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  delete from public.app_error_log where at < now() - interval '30 days';
+$$;
+revoke all on function public.prune_app_error_log() from public, anon, authenticated;
+grant execute on function public.prune_app_error_log() to service_role;

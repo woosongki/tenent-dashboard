@@ -103,6 +103,13 @@ export default function SearchPalette({ open, onClose }: Props) {
   const [activeIdx, setActiveIdx] = useState(0);
   const [remote, setRemote]     = useState<RemoteResult[]>([]);
   const [loading, setLoading]   = useState(false);
+  // 열릴 때 초기화 — effect 안 setState 대신 "렌더 중 이전 값 비교" 패턴 (react-hooks/set-state-in-effect)
+  const [prevOpen, setPrevOpen] = useState(open);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) { setQuery(""); setActiveIdx(0); setRemote([]); }
+  }
+  const searchable = open && query.trim().length >= 2;
   const inputRef                = useRef<HTMLInputElement>(null);
   const router                  = useRouter();
 
@@ -122,7 +129,7 @@ export default function SearchPalette({ open, onClose }: Props) {
     key: n.href, label: n.label, description: n.description, href: n.href, icon: n.icon, badge: "페이지",
   }));
 
-  const remoteItems: UnifiedItem[] = remote.map((r) => ({
+  const remoteItems: UnifiedItem[] = (searchable ? remote : []).map((r) => ({
     key: `${r.type}-${r.id}`,
     label: r.label,
     description: r.description,
@@ -134,7 +141,7 @@ export default function SearchPalette({ open, onClose }: Props) {
 
   // ── 디바운스 글로벌 검색 ─────────────────────────────────
   useEffect(() => {
-    if (!open || query.trim().length < 2) { setRemote([]); return; }
+    if (!searchable) return;   // 짧은 검색어면 결과는 위에서 빈 목록으로 취급
     const handle = setTimeout(async () => {
       setLoading(true);
       try {
@@ -148,21 +155,14 @@ export default function SearchPalette({ open, onClose }: Props) {
       }
     }, 200);
     return () => clearTimeout(handle);
-  }, [query, open]);
+  }, [query, searchable]);
 
-  // 열릴 때 input focus
+  // 열릴 때 input focus (상태 초기화는 위 렌더 단계에서)
   useEffect(() => {
-    if (open) {
-      setQuery("");
-      setActiveIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
+    if (!open) return;
+    const t = setTimeout(() => inputRef.current?.focus(), 50);
+    return () => clearTimeout(t);
   }, [open]);
-
-  // active index를 결과 범위 내로 보정
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [query]);
 
   const navigate = useCallback((href: string) => {
     router.push(href);
@@ -207,7 +207,7 @@ export default function SearchPalette({ open, onClose }: Props) {
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setActiveIdx(0); }}
             onKeyDown={handleKeyDown}
             placeholder="페이지·목표·업체·시세 검색…"
             className="flex-1 bg-transparent text-sm text-slate-800 placeholder-slate-300 focus:outline-none"

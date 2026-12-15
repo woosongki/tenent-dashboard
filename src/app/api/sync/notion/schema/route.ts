@@ -6,12 +6,15 @@
 import { NextResponse } from "next/server";
 import { getNotionClient, NOTION_DATA_SOURCE_IDS } from "@/lib/notion/client";
 import { requireApproved } from "@/lib/auth/guards";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const g = await requireApproved();
   if (!g.ok) return g.response;
+  const limited = await rateLimit(`notion-schema:${g.user.id}`, { limit: 10, windowMs: 60_000 });
+  if (limited) return Response.json({ error: limited.message }, { status: 429 });
 
   const notion = getNotionClient();
   if (!notion) return NextResponse.json({ error: "NOTION_API_KEY not configured" }, { status: 503 });
