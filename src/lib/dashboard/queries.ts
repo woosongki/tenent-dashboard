@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { OrgRow, CategoryGroup } from "@/types/dashboard";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 /** 플랜별로 그룹핑된 조직 목록 */
 export async function getOrgsByCategory(): Promise<CategoryGroup[]> {
@@ -10,7 +11,8 @@ export async function getOrgsByCategory(): Promise<CategoryGroup[]> {
     .select(`organization_id, organization_name, organization_slug, plan_name, plan_display_name, max_seats, status, billing_interval, current_price`)
     .order("plan_name");
 
-  if (error || !data) return [];
+  if (error) { noteLoadError("구독 현황", error); return []; }
+  if (!data) return [];
 
   const orgIds = data.map((r) => r.organization_id);
   const { data: memberCounts } = await supabase

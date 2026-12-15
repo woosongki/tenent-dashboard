@@ -61,3 +61,7 @@ data/seoul-hotspots.xlsx
 
 # 매출분석 HTML 내보내기 산출물(데이터 스냅샷, 커밋 제외)
 매출분석_오프라인.html
+
+# 업체 연락처 원본·시드 SQL (휴대폰·이메일 — 절대 커밋 금지)
+/popupdata/
+src/data/popup-contacts.json

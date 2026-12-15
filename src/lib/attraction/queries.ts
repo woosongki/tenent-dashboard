@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { AttractionRow } from "@/types/attraction";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 export async function getAttractionRows(): Promise<AttractionRow[]> {
   const supabase = await createClient();
@@ -8,7 +9,8 @@ export async function getAttractionRows(): Promise<AttractionRow[]> {
     .select("id, brand_name, branch, floor, category, size_pyeong, manager, is_completed, memo, notion_url, created_at")
     .order("created_at", { ascending: true });
 
-  if (error || !data) return [];
+  if (error) { noteLoadError("유치 현황", error); return []; }
+  if (!data) return [];
   return data as AttractionRow[];
 }
 

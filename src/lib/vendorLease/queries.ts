@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { VendorLeaseRow } from "@/types/vendorLease";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 function rowToLease(r: Record<string, unknown>): VendorLeaseRow {
   return {
@@ -24,6 +25,7 @@ export async function getVendorLease(): Promise<VendorLeaseRow[]> {
     .from("vendor_lease")
     .select("id, name, types, score, is_checked, status, link, contact, keyman, memo, created_at, updated_at")
     .order("created_at", { ascending: false });
-  if (error || !data) return [];
+  if (error) { noteLoadError("임대 업체 현황", error); return []; }
+  if (!data) return [];
   return data.map(rowToLease);
 }

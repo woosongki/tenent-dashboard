@@ -12,6 +12,8 @@ import TopBar from "@/components/layout/TopBar";
 import PageHeader from "@/components/ui/PageHeader";
 import DataFreshnessBadge from "@/components/ui/DataFreshnessBadge";
 import AppFooter from "@/components/ui/AppFooter";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 import { SPACE } from "@/lib/tokens";
 
 export const metadata: Metadata = { title: "매출분석 — lifestyle" };
@@ -22,8 +24,13 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 /** 한 데이터셋 로드 실패가 페이지 전체를 죽이지 않도록 격리 (실패 시 null → 해당 탭만 빈 상태) */
-async function safe<T>(fn: () => Promise<T>): Promise<T | null> {
-  try { return await fn(); } catch (e) { console.error("[sales] 데이터 로드 실패:", e); return null; }
+// R4: 실패를 삼키지 않고 화면 경고로 — 예전엔 "데이터 없음"처럼만 보였다.
+async function safe<T>(label: string, warnings: string[], fn: () => Promise<T>): Promise<T | null> {
+  try { return await fn(); } catch (e) {
+    console.error(`[sales] ${label} 로드 실패:`, e);
+    warnings.push(`${label}을(를) 불러오지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+    return null;
+  }
 }
 
 export default async function SalesPage({ searchParams }: { searchParams: Promise<{ histYear?: string }> }) {
@@ -34,10 +41,12 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
   const OFFLINE_DIVISIONS = ["패션", "F&B", "기타"];
   const params = await searchParams;
 
-  // 각 데이터셋을 독립적으로 로드 — 하나가 실패해도 나머지 탭은 정상.
+  // 각 데이터셋을 독립적으로 로드 — 하나가 실패해도 나머지 탭은 정상(실패 사유는 경고 배너).
+  const warnings: string[] = [];
+  const warn = (m: string) => { warnings.push(m); };
   const [online, onlineCum, offData, lifestyle, histData] = await Promise.all([
     // 온라인(당월) — 최신 월 + 전년동월
-    safe(async () => {
+    safe("온라인 당월", warnings, async () => {
       const meta = await getOnlineMeta();
       if (!meta.hasData) return null;
       const ym = meta.yms[0];
@@ -46,7 +55,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       return { ...o, ym: o.ym, prevYm: o.prevYm };
     }),
     // 온라인(누적) — 최신 연 + 전년 누적
-    safe(async () => {
+    safe("온라인 누적", warnings, async () => {
       const meta = await getOnlineCumMeta();
       if (!meta.hasData) return null;
       const year = meta.years[0];
@@ -55,7 +64,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       return { ...c, ym: `${year} 누적`, prevYm: `${prevYear} 누적` };
     }),
     // 오프라인 누적·당월 (온라인 부문 제외)
-    safe(async () => {
+    safe("오프라인 누적·당월", warnings, async () => {
       const offMeta = await getOfflineMeta();
       // 누적 마감월 = 누적 테이블에 저장된 through_ym 우선, 없으면 당월 최신 ym로 폴백.
       // 이렇게 하지 않으면 당월(7월)이 앞서 적재됐을 때 6월 누적을 7로 나누는 회귀가 남.
@@ -74,17 +83,21 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
       return { offCum, offMonth, monthYm: offMeta.monthYm, cumYear: offMeta.cumYear, cumThroughYm: offMeta.cumThroughYm };
     }),
     // 라이프스타일 부문 리포트 (당월·누적) — 성장 분해
-    safe(async () => {
+    safe("라이프스타일 리포트", warnings, async () => {
       const [month, cum, trend] = await Promise.all([
-        getLifestyleReport("month"),
-        getLifestyleReport("cum"),
+        getLifestyleReport("month", warn),
+        getLifestyleReport("cum", warn),
         // 월별 추이(U6)는 이력 테이블 미적용이어도 리포트 본문은 살린다
-        getLifestyleTrend().catch((e) => { console.error("[sales] 라이프스타일 추이 로드 실패:", e); return null; }),
+        getLifestyleTrend().catch((e) => {
+          console.error("[sales] 라이프스타일 추이 로드 실패:", e);
+          warn(`라이프스타일 월별 추이를 불러오지 못했습니다: ${e instanceof Error ? e.message : String(e)}`);
+          return null;
+        }),
       ]);
       return { month, cum, trend };
     }),
     // 오프라인 월별 이력 — 누적탭 하위 [월별 서브탭]. 선택 연도(?histYear) 기본 최신.
-    safe(async () => {
+    safe("오프라인 월별 이력", warnings, async () => {
       const meta = await getOfflineHistMeta();
       if (!meta.hasData) return null;
       const selectedYear = params.histYear && meta.years.includes(params.histYear) ? params.histYear : meta.latestYear!;
@@ -150,6 +163,7 @@ export default async function SalesPage({ searchParams }: { searchParams: Promis
             meta={offCum ? `누적 ${offCum.year} · 지점 ${offCum.stores.length}개 · 브랜드 ${offCum.brands.length}개` : "데이터 없음"}
             action={<DataFreshnessBadge monthYm={offMeta.monthYm} />}
           />
+          <LoadWarnings warnings={[...warnings, ...getLoadWarnings()]} />
 
         <SalesTabsShell online={online} onlineCum={onlineCum} offCum={offCum} offMonth={offMonth} monthActive={monthActive} onlineMonthActive={onlineMonthActive} cumMonths={cumMonths} lifestyleMonth={lifestyle?.month ?? null} lifestyleCum={lifestyle?.cum ?? null} lifestyleTrend={lifestyle?.trend ?? null} hist={hist} />
 

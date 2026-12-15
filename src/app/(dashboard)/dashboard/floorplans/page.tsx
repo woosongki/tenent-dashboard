@@ -8,6 +8,8 @@ import PageHeader from "@/components/ui/PageHeader";
 import AppFooter from "@/components/ui/AppFooter";
 import { SPACE } from "@/lib/tokens";
 import FloorplansBrowser from "./_components/FloorplansBrowser";
+import LoadWarnings from "@/components/ui/LoadWarnings";
+import { getLoadWarnings } from "@/lib/loadWarnings";
 
 export const metadata: Metadata = { title: "전점도면 — lifestyle" };
 export const dynamic = "force-dynamic";
@@ -47,6 +49,7 @@ export default async function FloorplansPage() {
             subtitle="지점별 층별 도면을 직접 업로드 · 관리합니다. 같은 층 재업로드 시 자동 교체됩니다."
             meta={`${totalStores}개 점포 · ${totalFloorplans}장`}
           />
+          <LoadWarnings warnings={getLoadWarnings()} />
 
           {/* KPI 3종 */}
           <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">

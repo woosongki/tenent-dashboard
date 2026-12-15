@@ -3,7 +3,11 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { buildOfflineRowsWithMeta, buildOnlineRows, buildOfflineMonthlyHistRows, dedupe, type OfflineMeta } from "@/lib/sales/ingest";
-import { beginSalesUpload, stageSalesChunk, finishSalesUpload, commitOfflineHistChunk, type SalesTable } from "../_actions";
+import {
+  beginSalesUpload, stageSalesChunk, finishSalesUpload,
+  beginHistUpload, stageHistChunk, finishHistUpload,
+  type SalesTable,
+} from "../_actions";
 
 type Kind = "offline" | "online" | "offlineHist";
 type DatasetId = "offlineMonth" | "offlineCum" | "onlineMonth" | "onlineCum" | "offlineMonthlyHist";
@@ -86,7 +90,7 @@ async function parseDataset(def: DatasetDef, file: File, monthYm: string, cumYea
     }));
     const rows = dedupe(mapped, ["division", "cat", "brand", "store", pf], ["sales", "gp", "area_raw", "store_cnt"]);
     const currentSum = rows.filter((r) => r[pf] === cur).reduce((t, r) => t + (r.sales as number), 0);
-    return { rows, count: rows.length, currentLabel: cur, currentSum, meta: pf === "ym" ? meta : undefined };
+    return { rows, count: rows.length, currentLabel: cur, currentSum, meta };
   }
   const mode = pf === "ym" ? "month" : "cum";
   const raw = buildOnlineRows(arrbuf, mode);
@@ -164,7 +168,7 @@ export default function SalesIngestClient() {
       const scope = d.kind === "offlineHist" && p.years?.length ? ` (${p.years.join("·")}년 교체)` : "";
       return `· ${d.no}. ${d.title} → ${won(p.count)}행${scope}`;
     }).join("\n");
-    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 모두 올린 뒤 한 번에 교체(실패 시 기존 유지), 당월은 주간 스냅샷도 저장. 월별 이력은 파일에 담긴 연도만 교체.\n\n${summary}\n\n진행할까요?`)) return;
+    if (!window.confirm(`아래 테이블을 교체합니다.\n일반 데이터셋은 모두 올린 뒤 한 번에 교체(실패 시 기존 유지), 당월은 주간 스냅샷도 저장. 월별 이력은 파일에 담긴 연도만 교체(역시 실패 시 기존 유지).\n\n${summary}\n\n진행할까요?`)) return;
 
     setCommitting(true);
     for (const def of targets) {
@@ -177,13 +181,16 @@ export default function SalesIngestClient() {
         if (parsed.rows.length === 0) throw new Error("파싱 0행 — 확정을 스킵합니다");
         const C = 500;
         if (def.kind === "offlineHist") {
+          // R2: hist 도 staging 에 다 넣은 뒤 한 번에 교체 — 파일에 담긴 연도만, 실패 시 기존 유지.
+          const begin = await beginHistUpload();
+          if (!begin.ok) throw new Error(begin.error);
           for (let i = 0; i < parsed.rows.length; i += C) {
-            const chunk = parsed.rows.slice(i, i + C);
-            // hist: 첫 청크에서 파일에 담긴 연도만 삭제 — 그 외 과거 연도는 보존.
-            const res = await commitOfflineHistChunk(chunk, { resetYears: i === 0 ? (parsed.years ?? []) : [] });
-            if (!res.ok) throw new Error(`@${i}행: ${res.error}`);
+            const res = await stageHistChunk(parsed.rows.slice(i, i + C));
+            if (!res.ok) throw new Error(`@${i}행: ${res.error} (기존 데이터는 바뀌지 않았습니다)`);
             setProgress((p) => ({ ...p, [def.id]: Math.min(i + C, parsed.rows.length) }));
           }
+          const fin = await finishHistUpload();
+          if (!fin.ok) throw new Error(`${fin.error} (기존 데이터는 바뀌지 않았습니다)`);
         } else {
           // V2: staging 에 다 넣은 뒤 한 번에 교체 — 도중에 실패해도 기존 데이터는 그대로.
           const table = def.table as SalesTable;
@@ -271,7 +278,8 @@ export default function SalesIngestClient() {
                   확정 시 <b>{res.parsed.years.join(", ")}</b>년 행만 삭제 후 재삽입 (그 외 과거 연도 보존)
                 </p>
               )}
-              {res?.ok && res.parsed.meta && <DaysNote meta={res.parsed.meta} />}
+              {res?.ok && res.parsed.meta && def.periodField === "ym" && <DaysNote meta={res.parsed.meta} />}
+              {res?.ok && res.parsed.meta && <SheetCheckNote meta={res.parsed.meta} />}
               {res && !res.ok && (
                 <div className="mt-1 border-[2px] border-rose-500 bg-rose-50 px-2.5 py-1.5 text-[12px] font-bold text-rose-700">⚠ {res.error}</div>
               )}
@@ -323,6 +331,25 @@ export default function SalesIngestClient() {
 }
 
 /** 당월 파일 일수 인식 결과 (3) — 확정 전에 눈으로 확인 */
+/** R7: 매출비교 시트 vs 평당 시트 대조 — 평소 ±0.2% 안팎은 정보, 1% 넘으면 경고. */
+function SheetCheckNote({ meta }: { meta: OfflineMeta }) {
+  if (meta.salesCheck.length === 0 && meta.warnings.length === 0) return null;
+  return (
+    <>
+      {meta.salesCheck.length > 0 && (
+        <p className="mt-0.5 text-[10.5px] font-bold text-[#0a0a0a]/55">
+          🔎 시트 대조(매출비교 vs 평당):{" "}
+          {meta.salesCheck.map((c) => `${c.label} ${c.gapPct > 0 ? "+" : ""}${c.gapPct}%`).join(" · ")}
+          {" "}— 저장은 매출비교 시트 기준
+        </p>
+      )}
+      {meta.warnings.map((w, i) => (
+        <p key={i} className="mt-1 border-[2px] border-amber-500 bg-amber-50 px-2 py-1 text-[11px] font-bold text-amber-900">⚠ {w}</p>
+      ))}
+    </>
+  );
+}
+
 function DaysNote({ meta }: { meta: OfflineMeta }) {
   const ok = meta.days != null;
   return (

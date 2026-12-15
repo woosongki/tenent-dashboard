@@ -15,6 +15,8 @@ export interface ScopeSummary {
   s: number; ps: number; g: number; gpm: number; yoyPct: number;
   brands: number; closedCount: number;
   dppSales: number; prevDppSales: number; dppSalesGrowthPct: number;
+  /** 면적 미매칭 매출 비중 % — 일평당 계산에서 제외된 몫 (R3) */
+  unmatchedPct: number;
 }
 
 /** 선택 칩: 패션 복종("패션공통" 비노출) + 비패션 부문 + '그 외'(항상 마지막). */
@@ -58,19 +60,24 @@ export function buildStoreData(
   if (!stSel) return stores;
   if (stSel.type === "div" && stSel.key === OTHERS_KEY) return others?.stores ?? [];
   const selBrands = selectCatRows(stSel, brands, others);
-  const m = new Map<string, { s: number; ps: number; g: number; pg: number; areaDays: number; prevAreaDays: number; subs: OffSub[] }>();
+  // sA = 면적 매칭 매출(일평당 분자) — R3: 미매칭 매출은 일평당에서 제외
+  const m = new Map<string, { s: number; ps: number; g: number; pg: number; sA: number; areaDays: number; prevAreaDays: number; subs: OffSub[] }>();
   for (const b of selBrands) {
     for (const sub of b.bySub ?? []) {
       let e = m.get(sub.key);
-      if (!e) { e = { s: 0, ps: 0, g: 0, pg: 0, areaDays: 0, prevAreaDays: 0, subs: [] }; m.set(sub.key, e); }
+      if (!e) { e = { s: 0, ps: 0, g: 0, pg: 0, sA: 0, areaDays: 0, prevAreaDays: 0, subs: [] }; m.set(sub.key, e); }
       e.s += sub.s; e.ps += sub.ps; e.g += sub.g; e.pg += sub.pg;
-      if (sub.dppSales) e.areaDays += sub.s / sub.dppSales;
+      if (sub.dppSales) {
+        const sA = sub.s * (1 - (sub.unmatchedPct ?? 0) / 100);
+        e.sA += sA;
+        e.areaDays += sA / sub.dppSales;
+      }
       if (sub.prevDppSales) e.prevAreaDays += sub.ps / sub.prevDppSales;
       e.subs.push({ ...sub, key: b.key });   // 하위 = 브랜드 (지점 내)
     }
   }
   return [...m.entries()].map(([store, e]) => {
-    const dppSales = e.areaDays ? Math.round(e.s / e.areaDays) : 0;
+    const dppSales = e.areaDays ? Math.round(e.sA / e.areaDays) : 0;
     const prevDppSales = e.prevAreaDays ? Math.round(e.ps / e.prevAreaDays) : 0;
     return {
       key: store, s: e.s, ps: e.ps, g: e.g, pg: e.pg,
@@ -94,14 +101,18 @@ export function buildScopeSummary(catRows: OffRank[]): ScopeSummary {
   const s = catRows.reduce((t, r) => t + r.s, 0);
   const ps = catRows.reduce((t, r) => t + r.ps, 0);
   const g = catRows.reduce((t, r) => t + r.g, 0);
-  let areaDays = 0;
-  let prevAreaDays = 0;
+  // R3: 일평당 분자는 면적이 매칭된 매출만(sA/psA). 면적 없는 브랜드 매출까지 넣으면 일평당이 부풀려진다.
+  let areaDays = 0, prevAreaDays = 0, sA = 0, psA = 0;
   for (const r of catRows) {
-    if (r.dppSales) areaDays += r.s / r.dppSales;
-    if (r.prevDppSales) prevAreaDays += r.ps / r.prevDppSales;
+    if (r.dppSales) {
+      const matched = r.s * (1 - (r.unmatchedPct ?? 0) / 100);
+      sA += matched;
+      areaDays += matched / r.dppSales;
+    }
+    if (r.prevDppSales) { psA += r.ps; prevAreaDays += r.ps / r.prevDppSales; }
   }
-  const dppSales = areaDays ? Math.round(s / areaDays) : 0;
-  const prevDppSales = prevAreaDays ? Math.round(ps / prevAreaDays) : 0;
+  const dppSales = areaDays ? Math.round(sA / areaDays) : 0;
+  const prevDppSales = prevAreaDays ? Math.round(psA / prevAreaDays) : 0;
   return {
     s, ps, g, gpm: s ? +(g / s * 100).toFixed(1) : 0,
     yoyPct: ps ? +((s - ps) / ps * 100).toFixed(1) : 0,
@@ -110,6 +121,7 @@ export function buildScopeSummary(catRows: OffRank[]): ScopeSummary {
     dppSales,
     prevDppSales,
     dppSalesGrowthPct: prevDppSales ? +((dppSales - prevDppSales) / prevDppSales * 100).toFixed(1) : 0,
+    unmatchedPct: s > 0 ? Math.round((s - sA) / s * 1000) / 10 : 0,
   };
 }
 

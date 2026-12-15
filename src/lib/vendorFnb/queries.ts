@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { VendorFnbRow } from "@/types/vendorFnb";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 function rowToVendor(r: Record<string, unknown>): VendorFnbRow {
   return {
@@ -24,6 +25,7 @@ export async function getVendorFnb(): Promise<VendorFnbRow[]> {
     .from("vendor_fnb")
     .select("id, name, types, score, is_checked, status, link, contact, keyman, memo, created_at, updated_at")
     .order("created_at", { ascending: false });
-  if (error || !data) return [];
+  if (error) { noteLoadError("F&B 업체 현황", error); return []; }
+  if (!data) return [];
   return data.map(rowToVendor);
 }

@@ -187,7 +187,7 @@ export default function PopupContactTable({ rows, importedAt, pinsByContact = {}
 
       <p className="text-[11px] text-[#0a0a0a]/55 font-medium">
         총 {rows.length}건 중 {filtered.length}건 표시 · 출처: 💫이랜드리테일 콘텐츠팝업팀 - 팝업 컨텍판 ·
-        가져오기 {new Date(importedAt).toLocaleString("ko-KR")}
+        가져오기 {importedAt ? new Date(importedAt).toLocaleString("ko-KR") : "—"}
       </p>
     </div>
   );

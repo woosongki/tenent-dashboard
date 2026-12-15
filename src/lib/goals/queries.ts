@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { Goal, PoolType } from "@/types/goals";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 function rowToGoal(r: Record<string, unknown>): Goal {
   return {
@@ -36,6 +37,7 @@ export async function getGoals(
   if (poolType) query = query.eq("pool_type", poolType);
 
   const { data, error } = await query;
-  if (error || !data) return [];
+  if (error) { noteLoadError("목표 데이터", error); return []; }
+  if (!data) return [];
   return data.map(rowToGoal);
 }

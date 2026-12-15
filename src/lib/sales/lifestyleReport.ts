@@ -86,13 +86,22 @@ async function loadCum(): Promise<Loaded | null> {
 export interface LifestyleReportPair { all: LifestyleReport; exModern: LifestyleReport }
 
 /** 라이프스타일 리포트 (당월 또는 누적). 데이터 없으면 null. */
-export async function getLifestyleReport(scope: LifestyleScope): Promise<LifestyleReportPair | null> {
+/** 부가 데이터(스냅샷·코멘트) 실패를 화면 경고로 올리는 콜백 (R4). 본문은 그대로 살린다. */
+export type LoadWarn = (message: string) => void;
+
+function hint(msg: string, sqlFile: string): string {
+  return /relation .* does not exist|could not find the table|column .* does not exist/i.test(msg)
+    ? `${msg} — supabase/${sqlFile} 실행 필요`
+    : msg;
+}
+
+export async function getLifestyleReport(scope: LifestyleScope, warn?: LoadWarn): Promise<LifestyleReportPair | null> {
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
   const pair = { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
   if (scope === "month") {
-    await attachWeekly(L, pair);
-    const comments = await loadComments(L.cur);
+    await attachWeekly(L, pair, warn);
+    const comments = await loadComments(L.cur, warn);
     pair.all.comments = comments;
     pair.exModern.comments = comments;
   }
@@ -100,12 +109,13 @@ export async function getLifestyleReport(scope: LifestyleScope): Promise<Lifesty
 }
 
 /** 담당자 코멘트(V6) — 테이블이 없으면(SQL 미적용) 빈 목록. */
-async function loadComments(ym: string): Promise<ReportComment[]> {
+async function loadComments(ym: string, warn?: LoadWarn): Promise<ReportComment[]> {
   const { data, error } = await createServiceClient().from("sales_report_comments")
     .select("target_type, target_key, body, author_name, updated_at")
     .eq("scope", "lifestyle").eq("ym", ym);
   if (error) {
     console.error("[lifestyleReport] 코멘트 로드 건너뜀:", error.message);
+    warn?.(`담당자 코멘트를 불러오지 못했습니다: ${hint(error.message, "sales_weekly_v3.sql")}`);
     return [];
   }
   return (data ?? []).map((r) => ({
@@ -120,7 +130,7 @@ async function loadComments(ym: string): Promise<ReportComment[]> {
  *   · week   — 직전 스냅샷(현재보다 일수가 작은 것 중 최대) 대비 변화
  * 스냅샷 테이블이 없거나(SQL 미적용) 비어 있으면 조용히 건너뛴다.
  */
-async function attachWeekly(L: Loaded, pair: LifestyleReportPair): Promise<void> {
+async function attachWeekly(L: Loaded, pair: LifestyleReportPair, warn?: LoadWarn): Promise<void> {
   const byDays = new Map<number, NRow[]>();
   try {
     const sb = createServiceClient();
@@ -146,7 +156,9 @@ async function attachWeekly(L: Loaded, pair: LifestyleReportPair): Promise<void>
       from += PAGE;
     }
   } catch (e) {
-    console.error("[lifestyleReport] 주간 스냅샷 로드 건너뜀:", e instanceof Error ? e.message : e);
+    const msg = e instanceof Error ? e.message : String(e);
+    console.error("[lifestyleReport] 주간 스냅샷 로드 건너뜀:", msg);
+    warn?.(`주간 스냅샷(전주 대비)을 불러오지 못했습니다: ${hint(msg, "sales_weekly_v3.sql")}`);
     return;
   }
   const nowDays = L.daysCur;
@@ -169,7 +181,8 @@ export interface LifestyleTrendPair { all: LifestyleTrend; exModern: LifestyleTr
 
 export async function getLifestyleTrend(): Promise<LifestyleTrendPair | null> {
   const sb = createServiceClient();
-  const { data: latest } = await sb.from("sales_offline_monthly_hist").select("ym").order("ym", { ascending: false }).limit(1);
+  const { data: latest, error: latestErr } = await sb.from("sales_offline_monthly_hist").select("ym").order("ym", { ascending: false }).limit(1);
+  if (latestErr) throw new Error(`lifestyleTrend: ${latestErr.message}`);
   const latestYm = latest?.[0]?.ym as string | undefined;
   if (!latestYm) return null;
   const year = latestYm.slice(0, 4), prevYear = String(Number(year) - 1);

@@ -121,7 +121,7 @@ function normalizeBrand(name: string): string {
 }
 
 // 평당(지점) 시트 → (지점|복종|브랜드) → {areaRaw, cnt, days}
-interface PyeongVal { areaRaw: number; cnt: number; days?: number }
+interface PyeongVal { areaRaw: number; cnt: number; days?: number; sales?: number }
 
 /**
  * 평당 시트 열 위치를 머리행 이름으로 찾는다. 당월 파일은 "…전용면적, 영업일수, 일평당매출, 일평당이익, 매장수",
@@ -198,7 +198,9 @@ function parsePyeong(ws: XLSX.WorkSheet | undefined): Map<string, PyeongVal> {
       ? Number(r[col.days])
       : col.dpp >= 0 ? deriveDays(Number(r[col.sales] || 0), Number(r[col.area] || 0), Number(r[col.dpp] || 0)) ?? NaN : NaN;
     const days = Number.isFinite(d) && d > 0 ? Math.max(Math.round(d), prev?.days ?? 0) : prev?.days;
-    map.set(key, { areaRaw, cnt, days });
+    // 평당 시트 총매출 — 매출비교 시트와의 대조용(R7). 저장엔 쓰지 않는다.
+    const sales = (col.sales >= 0 ? Number(r[col.sales] || 0) : 0) + (prev?.sales ?? 0);
+    map.set(key, { areaRaw, cnt, days, sales });
   }
   return map;
 }
@@ -275,7 +277,17 @@ export interface OfflineMeta {
   source: DaysSource;
   /** 파일 일수와 다른 영업일수를 가진 행 수 (지점·브랜드별 부분 영업) */
   partialRows: number;
+  /**
+   * R7 매출비교 시트 vs 평당 시트 총매출 대조. ERP 조회 조건이 달라 두 시트가 미세하게 어긋나는 경우가 있다
+   * (13일 파일 전년 ≈0.3~0.4%). 저장·화면은 매출비교 시트 기준.
+   */
+  salesCheck: { label: string; main: number; pyeong: number; gapPct: number }[];
+  /** 업로드 전 확인할 경고 문구 */
+  warnings: string[];
 }
+
+/** 시트 간 차이 경고 기준 — 1% (ERP 두 시트는 평소에도 ±0.2% 안팎 어긋난다: 6일·13일 파일 실측) */
+export const SHEET_GAP_WARN_PCT = 1;
 
 /** 값들의 최빈값 */
 function mode(xs: number[]): number | null {
@@ -354,7 +366,39 @@ export function buildOfflineRowsWithMeta(buf: ArrayBuffer, periodCur: string, pe
     days: isMonth ? cumDays ?? null : null,
     source: parsedDays?.source ?? (derived ? "ERP 일평당 역산" : "미검출"),
     partialRows: cumDays ? rowDays.filter((d) => d < cumDays).length : 0,
+    salesCheck: [],
+    warnings: [],
   };
+  // R7: 매출비교 vs 평당 시트 — 두 시트에 모두 있는 (지점|복종|브랜드)만 비교.
+  //   평당 시트는 면적 있는 매장만 담아 전체 합계는 원래 7~9% 작다(커버리지 차이) → 합계 비교는 의미 없음.
+  for (const [label, py, pick] of [
+    ["당기", aCur, (r: MainRow) => r.sCur],
+    ["전기", aPrev, (r: MainRow) => r.sPrev],
+  ] as const) {
+    if (py.size === 0) continue;
+    const mainByKey = new Map<string, number>();
+    for (const r of main) {
+      const k = `${r.store}|${r.cat}|${r.brand}`;
+      if (py.has(k)) mainByKey.set(k, (mainByKey.get(k) ?? 0) + pick(r));
+    }
+    // 평당 시트 매출이 비어 있는 행(면적만 있는 외식 매장 등)은 비교 대상이 아니다.
+    let mainSum = 0, pySum = 0, n = 0;
+    for (const [k, v] of mainByKey) {
+      const ps = py.get(k)?.sales ?? 0;
+      if (!ps) continue;
+      mainSum += v; pySum += ps; n++;
+    }
+    if (mainSum === 0 || pySum === 0) continue;
+    const gapPct = Math.round((pySum - mainSum) / mainSum * 10000) / 100;
+    meta.salesCheck.push({ label, main: mainSum, pyeong: pySum, gapPct });
+    if (Math.abs(gapPct) > SHEET_GAP_WARN_PCT) {
+      meta.warnings.push(
+        `${label} 매출이 매출비교 시트와 평당 시트에서 ${gapPct > 0 ? "+" : ""}${gapPct}% 다릅니다 ` +
+        `(같은 매장·브랜드 ${n.toLocaleString("ko-KR")}건 기준, 매출비교 ${Math.round(mainSum / 1e6).toLocaleString("ko-KR")}백만 vs 평당 ${Math.round(pySum / 1e6).toLocaleString("ko-KR")}백만). ` +
+        `저장·화면은 매출비교 시트 기준이고 일평당은 평당 시트 면적으로 계산됩니다 — ERP 조회기간·조건이 같은지 확인하세요.`,
+      );
+    }
+  }
 
   const rows: OfflineRow[] = [];
   for (const r of main) {

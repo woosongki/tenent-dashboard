@@ -188,7 +188,7 @@ export default function OfflineDetailTab(p: Props) {
         <Card label={`전년 (${p.prevLabel})`} value={`${eok(summary.ps)}억`} />
         <Card label="전년대비" value={`${summary.yoyPct >= 0 ? "+" : ""}${summary.yoyPct}%`} tone={summary.yoyPct >= 0 ? "up" : "down"} />
         <Card label="이익률 / 브랜드수" value={`${summary.gpm}%`} sub={`${summary.brands}개 브랜드${summary.closedCount ? ` · 퇴점 ${summary.closedCount}` : ""}`} />
-        <Card label="일평당매출" value={won(summary.dppSales)} sub="원/평·일" />
+        <Card label="일평당매출" value={won(summary.dppSales)} sub={summary.unmatchedPct >= 1 ? `원/평·일 · 면적 미매칭 ${summary.unmatchedPct}% 제외` : "원/평·일"} />
         <Card label="일평당매출 성장율"
           value={summary.prevDppSales === 0 ? "신규" : `${summary.dppSalesGrowthPct >= 0 ? "+" : ""}${summary.dppSalesGrowthPct}%`}
           sub={summary.prevDppSales === 0 ? "전기 없음" : `전기 ${won(summary.prevDppSales)}원/평·일`}
@@ -327,7 +327,12 @@ const DetailRow = memo(function DetailRow({ row, id, rank, firstColLabel, open, 
         <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">{row.closed ? "—" : mil(row.s)}</td>
         <td className="hidden sm:table-cell px-3 py-2 text-right font-mono whitespace-nowrap">{row.closed ? "—" : mil(row.g)}</td>
         <td className="hidden sm:table-cell px-3 py-2 text-right font-mono text-slate-500">{row.closed ? "—" : `${row.gpm}%`}</td>
-        <td className="px-3 py-2 text-right font-mono text-slate-500 whitespace-nowrap">{row.closed || !row.dppSales ? "—" : won(row.dppSales)}</td>
+        <td className="px-3 py-2 text-right font-mono text-slate-500 whitespace-nowrap">
+          {row.closed || !row.dppSales ? "—" : won(row.dppSales)}
+          {!row.closed && (row.unmatchedPct ?? 0) >= 5 && (
+            <span className="ml-1 border border-amber-500 px-1 text-[9px] font-extrabold text-amber-700" title="면적 미매칭 매출 비중 — 일평당 계산에서 제외">미매칭 {row.unmatchedPct}%</span>
+          )}
+        </td>
         <td className="px-3 py-2 text-right"><YoY pct={row.dppSalesGrowthPct} prev={row.prevDppSales} closed={row.closed} /></td>
         <td className="px-3 py-2 text-right"><YoY pct={row.yoyPct} prev={row.ps} closed={row.closed} /></td>
       </tr>

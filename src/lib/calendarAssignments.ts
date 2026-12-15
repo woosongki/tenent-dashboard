@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { noteLoadError } from "@/lib/loadWarnings";
 
 export interface CalendarAssignment {
   id: string;
@@ -46,7 +47,8 @@ export async function getCalendarAssignments(
     .eq("organization_id", organizationId)
     .order("created_at", { ascending: true });
 
-  if (error || !data) return {};
+  if (error) { noteLoadError("캘린더 직접배정", error); return {}; }
+  if (!data) return {};
 
   const grouped: Record<number, CalendarAssignment[]> = {};
   for (const r of data as Row[]) {
