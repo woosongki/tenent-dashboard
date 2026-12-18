@@ -52,14 +52,16 @@ jobs:
         continue-on-error: true
         env:
           DATA_GO_KR_POP_KEY: ${{ secrets.DATA_GO_KR_POP_KEY }}
-        run: node scripts/fetch-population.mjs || echo "skip: population"
+        run: |
+          node scripts/fetch-population.mjs || echo "skip: population"
 
       - name: Trade area (SBIZ)
         if: github.event_name == 'schedule' || inputs.target == 'all' || inputs.target == 'trade-area'
         continue-on-error: true
         env:
           SBIZ_API_KEY: ${{ secrets.SBIZ_API_KEY }}
-        run: node scripts/fetch-trade-area.mjs || echo "skip: trade-area"
+        run: |
+          node scripts/fetch-trade-area.mjs || echo "skip: trade-area"
 
       - name: Open PR if data changed
         env:
