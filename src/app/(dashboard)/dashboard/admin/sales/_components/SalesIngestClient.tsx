@@ -79,9 +79,18 @@ async function parseDataset(def: DatasetDef, file: File, monthYm: string, cumYea
     const prev = pf === "ym" ? prevYm(monthYm) : String(Number(cumYear) - 1);
     const { rows: raw, meta } = buildOfflineRowsWithMeta(arrbuf, cur, prev);
     // 당월 파일에서 "N일누적" 파싱된 경우 days 컬럼도 함께 저장. dedupe 시엔 sum 아닌 대표값이 유지되면 OK.
-    // 누적 파일: 각 행에 through_ym = `${year}-MM` 저장. MM은 form의 기준월에서 추출.
-    //   → 당월 테이블이 다음달로 앞서가도 cumMonths가 정확히 유지됨.
-    const monthMm = /^\d{4}-\d{2}$/.test(monthYm) ? monthYm.slice(5, 7) : "";
+    // 누적 파일: 각 행에 through_ym = `${year}-MM` 저장. MM 우선순위:
+    //   ① 파일 조회기간의 끝 월(meta.throughMm) ② 없으면 화면 기준월 — 이때는 미리보기에 확인 경고.
+    //   예전엔 항상 ②라서 1~11월 누적을 12월 당월과 같이 올리면 '12월 마감'으로 저장됐다(2026-12 발견).
+    const formMm = /^\d{4}-\d{2}$/.test(monthYm) ? monthYm.slice(5, 7) : "";
+    const monthMm = def.table === "sales_offline_cum" ? (meta.throughMm ?? formMm) : formMm;
+    if (def.table === "sales_offline_cum") {
+      if (!meta.throughMm && formMm) {
+        meta.warnings.push(`누적 마감월을 파일에서 찾지 못해 화면 기준월(${Number(formMm)}월)로 저장합니다. 1~${Number(formMm) - 1 || 12}월 누적 파일이면 기준월을 바꾸고 다시 파싱하세요.`);
+      } else if (meta.throughMm && formMm && meta.throughMm !== formMm) {
+        meta.warnings.push(`누적 파일은 1~${Number(meta.throughMm)}월 누적입니다(파일 조회기간). 화면 기준월(${Number(formMm)}월)이 아니라 ${Number(meta.throughMm)}월 마감으로 저장합니다.`);
+      }
+    }
     const mapped: DbRow[] = raw.map((r) => ({
       division: r.division, cat: r.cat, brand: r.brand, store: r.store,
       [pf]: r.period, sales: r.sales, gp: r.gp, area_raw: r.area_raw, store_cnt: r.store_cnt,
@@ -279,6 +288,12 @@ export default function SalesIngestClient() {
                 </p>
               )}
               {res?.ok && res.parsed.meta && def.periodField === "ym" && <DaysNote meta={res.parsed.meta} />}
+              {res?.ok && res.parsed.meta && def.table === "sales_offline_cum" && (
+                <p className="mt-1 text-[11px] font-bold text-[#0a0a0a]/65">
+                  📅 누적 마감월: <b className="text-[#0a0a0a]">{res.parsed.meta.throughMm ? `${Number(res.parsed.meta.throughMm)}월` : `${Number(monthYm.slice(5, 7))}월`}</b>{" "}
+                  ({res.parsed.meta.throughMm ? "파일 조회기간" : "화면 기준월 — 확인 필요"})
+                </p>
+              )}
               {res?.ok && res.parsed.meta && <SheetCheckNote meta={res.parsed.meta} />}
               {res && !res.ok && (
                 <div className="mt-1 border-[2px] border-rose-500 bg-rose-50 px-2.5 py-1.5 text-[12px] font-bold text-rose-700">⚠ {res.error}</div>

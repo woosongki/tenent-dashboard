@@ -1,11 +1,12 @@
 "use client";
 
-// 담당자 코멘트(V6) — 요약·브랜드·지점 단위 원인 메모. 주간 보고서에 자동 포함.
+// 담당자 코멘트(V6) — 요약·브랜드·지점 단위 원인 메모. 주간/마감 보고서에 자동 포함.
+// 당월은 기준월(YYYY-MM), 누적은 연도(YYYY) 단위로 저장된다.
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import type { CommentTarget, ReportComment } from "@/lib/sales/lifestyleReportCore";
+import type { CommentTarget, LifestyleScope, ReportComment } from "@/lib/sales/lifestyleReportCore";
 import { saveReportComment } from "../_actions";
 
 /** 💬 토글 버튼 — 코멘트가 있으면 노란색 */
@@ -21,8 +22,8 @@ export function CommentButton({ has, open, onClick }: { has: boolean; open: bool
   );
 }
 
-export function CommentEditor({ ym, targetType, targetKey, existing, onClose, placeholder }: {
-  ym: string; targetType: CommentTarget; targetKey: string;
+export function CommentEditor({ scope = "month", ym, targetType, targetKey, existing, onClose, placeholder }: {
+  scope?: LifestyleScope; ym: string; targetType: CommentTarget; targetKey: string;
   existing?: ReportComment; onClose?: () => void; placeholder?: string;
 }) {
   const router = useRouter();
@@ -31,9 +32,9 @@ export function CommentEditor({ ym, targetType, targetKey, existing, onClose, pl
 
   function save(body: string) {
     start(async () => {
-      const res = await saveReportComment({ ym, targetType, targetKey, body });
+      const res = await saveReportComment({ scope, ym, targetType, targetKey, body });
       if (!res.ok) { toast.error(res.error); return; }
-      toast.success(body.trim() ? "코멘트 저장 — 주간 보고서에 반영됩니다" : "코멘트 삭제");
+      toast.success(body.trim() ? `코멘트 저장 — ${scope === "cum" ? "마감" : "주간"} 보고서에 반영됩니다` : "코멘트 삭제");
       router.refresh();
       onClose?.();
     });

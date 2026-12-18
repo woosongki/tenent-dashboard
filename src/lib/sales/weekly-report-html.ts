@@ -1,9 +1,10 @@
 // 라이프스타일 부문 주간 실적 보고서 (V5) — A4 가로 인쇄용 단독 HTML.
+// 누적(scope=cum)이면 같은 틀로 "누적/연간 마감 보고서" — 주간 비교·월말 예상 대신 분기·반기 실적.
 // 화면에서 바로 읽고, 필요할 때만 상단 버튼으로 PDF 저장(브라우저 인쇄 → PDF).
 // 숫자는 서버 계산(LifestyleReport)을 그대로 쓰고 여기서는 표시·문장만 만든다.
 // 문자열은 전부 escapeHtml 을 거친다(브랜드·지점명·코멘트 HTML 주입 차단). 외부 리소스 0건.
 
-import { commentKey, computeProjection, monthSalesFromTrend, topMovers, type LifestyleReport, type LifestyleTrend, type Mover, type ReportComment, type WeekDelta } from "./lifestyleReportCore";
+import { commentKey, computeProjection, monthSalesFromTrend, topMovers, trendPeriods, type LifestyleReport, type LifestyleTrend, type Mover, type ReportComment, type WeekDelta } from "./lifestyleReportCore";
 import { growthBg, LIFESTYLE_COLORS } from "./export-lifestyle-html";
 import { daysInMonth } from "./periods";
 
@@ -27,7 +28,17 @@ const tone = (n: number | null) => (n == null ? "mut" : n > 0 ? "up" : n < 0 ? "
 
 export function weeklyReportFilename(r: LifestyleReport, variant: string): string {
   const v = variant === "전체" ? "" : `_${variant.replace(/\s+/g, "")}`;
+  if (r.scope === "cum") {
+    const m = r.through ? Number(r.through.slice(5, 7)) : null;
+    return `라이프스타일_${m === 12 ? "연간마감" : "누적"}보고_${r.period}${m && m < 12 ? `_1-${m}월` : ""}${v}.html`;
+  }
   return `라이프스타일_주간보고_${r.curLabel}_${r.days}일${v}.html`;
+}
+
+/** 보고서 제목 — 당월: 주간 실적 보고 / 누적: 연간 마감(12월) 또는 누적 실적 보고 */
+export function reportTitle(r: LifestyleReport): string {
+  if (r.scope !== "cum") return "라이프스타일 부문 주간 실적 보고";
+  return `라이프스타일 부문 ${r.period}년 ${r.through?.endsWith("-12") ? "연간 마감" : "누적"} 실적 보고`;
 }
 
 /** 총평 자동 문장 — 담당자 총평이 없을 때 첫 줄 */
@@ -75,11 +86,12 @@ function moverTable(title: string, rows: Mover[], mode: "delta" | "dpp" | "week"
 
 export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt }: WeeklyReportInput): string {
   const t = r.totals, d = r.decomposition, w = r.week;
+  const isCum = r.scope === "cum";
   const stamp = new Date(generatedAt).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" });
   const cmap = new Map((r.comments ?? []).map((c) => [commentKey(c.targetType, c.targetKey), c]));
   const summary = cmap.get(commentKey("summary", ""));
   const variantNote = variant === "전체" ? "" : ` · ${variant}`;
-  const title = `라이프스타일 부문 주간 실적 보고`;
+  const title = reportTitle(r);
   const sub = `${r.curLabel} · ${r.periodNote} · 전년 동기(${r.prevLabel}) 대비${variantNote}`;
   const head = (no: number, name: string) =>
     `<div class="ph"><span class="pt">${esc(title)}</span><span class="pn">${esc(sub)} · ${no}/5 ${esc(name)}</span></div>`;
@@ -99,16 +111,16 @@ export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt 
       series.map((p) => `<tr><td class="l"><b>1~${p.days}일</b></td><td class="r">${eok(p.salesCur)}억</td><td class="r mut">${eok(p.salesPrev)}억</td><td class="r ${tone(p.growthPct)}"><b>${pctS(p.growthPct)}</b></td><td class="r">${won(p.dppCur)}</td><td class="r ${tone(p.dppGrowthPct)}">${pctS(p.dppGrowthPct)}</td></tr>`).join("")
     }</tbody></table>`
     : `<p class="mut">이번 달 업로드 이력이 아직 없습니다.</p>`;
-  const weekHtml = w
+  const weekHtml = isCum ? "" : w
     ? `<div class="kpis3">
         <div class="kpi"><p class="t">이번 주 매출 (${w.beforeDays + 1}~${w.nowDays}일)</p><p class="v">${eok(w.total.weekCur)}억</p><p class="p">전년 같은 구간 ${eok(w.total.weekPrev)}억 <b class="${tone(w.total.weekGrowthPct)}">(${pctS(w.total.weekGrowthPct)})</b></p></div>
         <div class="kpi"><p class="t">누적 전년비 변화</p><p class="v">${pctS(w.total.yoyBefore)} → ${pctS(w.total.yoyNow)}</p><p class="p"><b class="${tone(w.total.yoyDeltaPp)}">${w.total.yoyDeltaPp >= 0 ? "개선" : "악화"} ${Math.abs(w.total.yoyDeltaPp).toFixed(1)}%p</b></p></div>
         <div class="kpi"><p class="t">일평당매출 (누적)</p><p class="v">${won(w.dppBefore)} → ${won(w.dppNow)}</p><p class="p">원/평·일</p></div>
       </div>`
     : `<p class="note">지난주 대비는 같은 달 두 번째 업로드부터 표시됩니다.</p>`;
-  // V7 월말 예상 (월 중간일 때만)
-  const proj = computeProjection(r, daysInMonth(r.curLabel), monthSalesFromTrend(trend, r.prevLabel));
-  const projHtml = proj.days < proj.monthDays
+  // V7 월말 예상 (당월·월 중간일 때만)
+  const proj = isCum ? null : computeProjection(r, daysInMonth(r.curLabel), monthSalesFromTrend(trend, r.prevLabel));
+  const projHtml = proj && proj.days < proj.monthDays
     ? `<p class="note">월말 예상(${proj.days}/${proj.monthDays}일, 참고용): 전년 패턴 보정 <b>${proj.pattern != null ? `${eok(proj.pattern)}억` : "—"}</b>${proj.patternYoy != null ? ` <b class="${tone(proj.patternYoy)}">(${pctS(proj.patternYoy)})</b>` : ""}`
       + ` · 단순 일평균 ${eok(proj.simple)}억${proj.simpleYoy != null ? ` (${pctS(proj.simpleYoy)})` : ""}`
       + ` · 전년 같은 달 실적 ${proj.prevFull != null ? `${eok(proj.prevFull)}억` : "없음"}</p>`
@@ -121,6 +133,15 @@ export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt 
         <p class="mut sm2">월별 매출 ${trend.prevYear}(회색) vs ${trend.year}(검정) · 월별 이력 기준</p>`;
     })()
     : "";
+  // 누적: 분기·반기·연간 (월별 이력 — 같은 연도일 때만)
+  const periods = isCum && trend && trend.year === r.period ? trendPeriods(trend) : [];
+  const periodHtml = periods.length
+    ? `<table class="sm"><thead><tr><th class="l">기간</th><th>${esc(trend!.year)}</th><th>${esc(trend!.prevYear)} 같은 달</th><th>증감</th><th>전년비</th></tr></thead><tbody>${
+      periods.map((p) => `<tr${p.label === "연간" ? ` style="background:#fef9c3"` : ""}><td class="l"><b>${p.label}</b>${p.partial ? ` <span class="mut">(${p.months[0]}~${p.months[p.months.length - 1]}월)</span>` : ""}</td>`
+        + `<td class="r">${eok(p.s1)}억</td><td class="r mut">${eok(p.s0)}억</td><td class="r">${eokS(p.s1 - p.s0)}억</td>`
+        + `<td class="r ${tone(p.growthPct)}"><b>${p.growthPct == null ? "—" : pctS(p.growthPct)}</b></td></tr>`).join("")
+    }</tbody></table>`
+    : `<p class="mut">월별 이력(5·M) 업로드 후 분기·반기 실적이 표시됩니다.</p>`;
   const p1 = `<section class="page">${head(1, "요약")}
     <div class="sumbox"><p class="h">총평${summary ? ` · ${esc(summary.authorName ?? "")}` : " · 자동 작성"}</p><p class="s">${esc(summary?.body ?? autoSummary(r))}</p></div>
     <div class="kpis">
@@ -134,18 +155,18 @@ export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt 
     <div class="two">
       <div class="box"><p class="h">매출 증감 분해 (총 ${eokS(d.total)}억)</p>${barHtml}
         <p class="mut sm2">기존점 ${d.existingCount - d.areaUnknownCount}곳 동일면적 매출 ${pctS(d.existingDppGrowthPct)}</p></div>
-      <div class="box"><p class="h">주차별 누적 추이</p>${seriesHtml}${trendHtml}</div>
+      <div class="box"><p class="h">${isCum ? "분기·반기 실적 (월별 이력, 같은 달끼리)" : "주차별 누적 추이"}</p>${isCum ? periodHtml : seriesHtml}${trendHtml}</div>
     </div>
   </section>`;
 
   // ── P2 브랜드별 ──
   const brands = r.brands.filter((b) => b.salesCur > 0 || b.salesPrev > 0).slice(0, 25);
   const p2 = `<section class="page">${head(2, "브랜드별 실적")}
-    <table class="grid"><thead><tr><th class="l">브랜드</th><th>지점(전→당)</th><th>매출(백만)</th><th>전년비</th><th>일평당(원)</th><th>일평당 전년비</th><th>신규출점</th><th>기존점매출</th><th>지난주 대비</th><th class="l">코멘트</th></tr></thead><tbody>${
+    <table class="grid"><thead><tr><th class="l">브랜드</th><th>지점(전→당)</th><th>매출(백만)</th><th>전년비</th><th>일평당(원)</th><th>일평당 전년비</th><th>신규출점</th><th>기존점매출</th>${isCum ? "" : "<th>지난주 대비</th>"}<th class="l">코멘트</th></tr></thead><tbody>${
       brands.map((b) => `<tr><td class="l"><b>${esc(b.brand)}</b></td><td class="r mut">${b.storesPrev}→${b.storesCur}</td><td class="r"><b>${mil(b.salesCur)}</b></td>${yoyCell(b.salesGrowthPct, b.salesPrev <= 0)}`
         + `<td class="r">${b.dppCur ? won(b.dppCur) : "—"}</td>${b.dppPrev && b.dppCur ? yoyCell(b.dppGrowthPct, false) : `<td class="r mut">—</td>`}`
         + `<td class="r ${b.newExpand ? "nw" : "mut"}">${b.newExpand ? milS(b.newExpand) : "—"}</td><td class="r ${tone(b.existing)}">${b.existing ? milS(b.existing) : "—"}</td>`
-        + `${weekCell(r.week?.brands[b.brand])}${commentCell(cmap.get(commentKey("brand", b.brand)))}</tr>`).join("")
+        + `${isCum ? "" : weekCell(r.week?.brands[b.brand])}${commentCell(cmap.get(commentKey("brand", b.brand)))}</tr>`).join("")
     }</tbody></table>
     <p class="mut sm2">매출 상위 ${brands.length}개 브랜드 · 전체 ${r.brands.length}개 · 금액 백만원 · 칸 색 = 전년 대비 성장(초록)/하락(빨강)</p>
   </section>`;
@@ -153,11 +174,11 @@ export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt 
   // ── P3 지점별 ──
   const KL = { existing: "기존", new: "신규", closed: "퇴점" } as const;
   const p3 = `<section class="page">${head(3, "지점별 실적")}
-    <table class="grid"><thead><tr><th class="l">지점</th><th>구분</th><th>매출(백만)</th><th>전년비</th><th>일평당(원)</th><th>일평당 전년비</th><th>면적(전→당, 평)</th><th>지난주 대비</th><th class="l">코멘트</th></tr></thead><tbody>${
+    <table class="grid"><thead><tr><th class="l">지점</th><th>구분</th><th>매출(백만)</th><th>전년비</th><th>일평당(원)</th><th>일평당 전년비</th><th>면적(전→당, 평)</th>${isCum ? "" : "<th>지난주 대비</th>"}<th class="l">코멘트</th></tr></thead><tbody>${
       r.stores.map((s) => `<tr class="${s.kind === "closed" ? "dim" : ""}"><td class="l"><b>${esc(s.store)}</b>${s.areaUnknown ? ` <span class="tag">면적?</span>` : ""}</td><td class="c"><span class="tag ${s.kind}">${KL[s.kind]}</span></td>`
         + `<td class="r"><b>${mil(s.salesCur)}</b></td>${s.kind === "closed" ? `<td class="r mut">퇴점</td>` : yoyCell(s.salesGrowthPct, s.kind === "new")}`
         + `<td class="r">${s.dppCur ? won(s.dppCur) : "—"}</td>${s.kind === "existing" && s.dppPrev && s.dppCur ? yoyCell(s.dppGrowthPct, false) : `<td class="r mut">—</td>`}`
-        + `<td class="r mut">${s.areaPrev.toLocaleString()}→${s.areaCur.toLocaleString()}</td>${weekCell(r.week?.stores[s.store])}${commentCell(cmap.get(commentKey("store", s.store)))}</tr>`).join("")
+        + `<td class="r mut">${s.areaPrev.toLocaleString()}→${s.areaCur.toLocaleString()}</td>${isCum ? "" : weekCell(r.week?.stores[s.store])}${commentCell(cmap.get(commentKey("store", s.store)))}</tr>`).join("")
     }</tbody></table>
   </section>`;
 
@@ -193,7 +214,7 @@ export function renderWeeklyReportHtml({ report: r, trend, variant, generatedAt 
 
   return `<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)} ${esc(r.curLabel)} ${r.days}일</title>
+<title>${esc(title)} ${esc(isCum ? r.periodNote : `${r.curLabel} ${r.days}일`)}</title>
 <style>
 @page{size:A4 landscape;margin:9mm}
 *{box-sizing:border-box} body{margin:0;background:#e9e5d6;color:#0a0a0a;font-family:-apple-system,"Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif;font-size:11px;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -227,7 +248,7 @@ table.grid td{font-size:10px} tr.dim{opacity:.55}
 .notes{margin:0;padding-left:16px} .notes li{margin:2px 0}
 @media print{body{background:#fff} .bar0{display:none} .page{margin:0;box-shadow:none;width:auto;min-height:0;padding:0}}
 </style></head><body>
-<div class="bar0">주간 보고서 미리보기 · ${esc(sub)} · 작성 ${esc(stamp)}
+<div class="bar0">${isCum ? "마감" : "주간"} 보고서 미리보기 · ${esc(sub)} · 작성 ${esc(stamp)}
   <button type="button" onclick="window.print()">🖨 PDF로 저장</button>
   <button type="button" class="ghost" onclick="window.close()">닫기</button></div>
 ${p1}${p2}${p3}${p4}${p5}

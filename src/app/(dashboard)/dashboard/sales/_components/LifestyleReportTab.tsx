@@ -6,7 +6,7 @@ import DecompositionView from "./DecompositionView";
 import { MatrixView, MoversView } from "./LifestyleMatrix";
 import { CommentButton, CommentEditor } from "./LifestyleComments";
 import type { LifestyleTrendPair } from "@/lib/sales/lifestyleReport";
-import { commentKey, computeProjection, monthSalesFromTrend, type LifestyleTrend, type MonthProjection, type ReportComment, type WeekDelta } from "@/lib/sales/lifestyleReportCore";
+import { commentKey, computeProjection, monthSalesFromTrend, trendPeriods, type LifestyleTrend, type MonthProjection, type ReportComment, type WeekDelta } from "@/lib/sales/lifestyleReportCore";
 import { daysInMonth } from "@/lib/sales/periods";
 import { LIFESTYLE_COLORS, lifestyleExportFilename, renderLifestyleHtml } from "@/lib/sales/export-lifestyle-html";
 import { renderWeeklyReportHtml } from "@/lib/sales/weekly-report-html";
@@ -61,7 +61,7 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   const [expanded, setExpanded] = useState<string | null>(null);
   // U3: 지점별 / 브랜드별 보기
   const [view, setView] = useState<"store" | "brand" | "matrix" | "movers">("store");
-  // V6: 코멘트 (당월만) — 편집 중인 대상 키
+  // V6: 코멘트 (당월·누적) — 편집 중인 대상 키
   const [editing, setEditing] = useState<string | null>(null);
   const [bSortKey, setBSortKey] = useState<BrandSortKey>("salesCur");
   const [bDir, setBDir] = useState<"asc" | "desc">("desc");
@@ -115,12 +115,10 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   const { totals: t, decomposition: d } = report;
   const g = regroup(d);
   const h = headline(t);
-  const canComment = report.scope === "month";
-  const storeCols = 9 + (report.week ? 1 : 0) + (canComment ? 1 : 0);
+  // 코멘트: 당월은 기준월, 누적은 연도 키 (누적 마감 피드백)
+  const storeCols = 9 + (report.week ? 1 : 0) + 1;
   const cmap = new Map((report.comments ?? []).map((c) => [commentKey(c.targetType, c.targetKey), c]));
-  const commentCtx: CommentCtx | undefined = canComment
-    ? { ym: report.curLabel, map: cmap, editing, setEditing }
-    : undefined;
+  const commentCtx: CommentCtx = { scope: report.scope, ym: report.period, map: cmap, editing, setEditing };
   const unmatchedShare = t.salesCur > 0 ? Math.round((t.unmatchedCur / t.salesCur) * 1000) / 10 : 0;
 
   function toggle(k: SortKey) {
@@ -134,7 +132,7 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
   }
   const bArrow = (k: BrandSortKey) => (bSortKey === k ? (bDir === "asc" ? " ▲" : " ▼") : "");
 
-  /** V5: 주간 보고서 — 새 탭에서 바로 읽고, 필요할 때만 그 안의 버튼으로 PDF 저장 */
+  /** V5: 주간 보고서(당월) / 마감 보고서(누적) — 새 탭에서 바로 읽고, 필요할 때만 그 안의 버튼으로 PDF 저장 */
   function openWeeklyReport() {
     const variant = exModern ? "모던하우스 제외" : "전체";
     const html = renderWeeklyReportHtml({ report: report!, trend: trendView, variant, generatedAt: new Date().toISOString() });
@@ -171,14 +169,12 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-        {scope === "month" && (
-          <button
-            onClick={openWeeklyReport}
-            className="border-[2px] border-[#0a0a0a] bg-[#0a0a0a] px-3 py-1.5 text-[12px] font-extrabold text-white shadow-[2px_2px_0_0_#facc15] transition-all hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none"
-          >
-            📄 주간 보고서
-          </button>
-        )}
+        <button
+          onClick={openWeeklyReport}
+          className="border-[2px] border-[#0a0a0a] bg-[#0a0a0a] px-3 py-1.5 text-[12px] font-extrabold text-white shadow-[2px_2px_0_0_#facc15] transition-all hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none"
+        >
+          📄 {scope === "month" ? "주간 보고서" : "마감 보고서"}
+        </button>
         <button
           onClick={download}
           className="border-[2px] border-[#0a0a0a] bg-yellow-300 px-3 py-1.5 text-[12px] font-extrabold shadow-[2px_2px_0_0_#0a0a0a] transition-all hover:translate-x-[1px] hover:translate-y-[1px] hover:shadow-none"
@@ -234,6 +230,7 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
         <WeeklyPanel r={report} ctx={commentCtx}
           proj={computeProjection(report, daysInMonth(report.curLabel), monthSalesFromTrend(trendView, report.prevLabel))} />
       )}
+      {scope === "cum" && <ClosingPanel r={report} ctx={commentCtx} trend={trendView} />}
 
       {trendView && <TrendChart t={trendView} />}
 
@@ -285,7 +282,7 @@ export default function LifestyleReportTab({ month, cum, trend }: { month: Lifes
                 </th>
               ))}
               {report.week && <th className="px-2 py-2 text-right whitespace-nowrap" title="직전 업로드 대비 누적 전년비 변화">지난주 대비</th>}
-              {commentCtx && <th className="px-2 py-2 text-center">💬</th>}
+              <th className="px-2 py-2 text-center">💬</th>
             </tr>
           </thead>
           <tbody>
@@ -538,7 +535,7 @@ function WeeklyPanel({ r, ctx, proj }: { r: LifestyleReport; ctx?: CommentCtx; p
       {ctx && (
         <div className="mb-3 border-[2px] border-dashed border-[#0a0a0a]/30 bg-[#FAF7EC] px-3 py-2">
           <p className="mb-1 text-[10.5px] font-extrabold text-[#0a0a0a]/60">이번 주 총평 (주간 보고서 첫 줄에 들어갑니다 · 비우면 자동 문장)</p>
-          <CommentEditor ym={ctx.ym} targetType="summary" targetKey="" existing={summary}
+          <CommentEditor scope={ctx.scope} ym={ctx.ym} targetType="summary" targetKey="" existing={summary}
             placeholder="예: 모던하우스 겨울 시즌 상품 입고 지연으로 1주차 부진, 2주차 회복 중" />
         </div>
       )}
@@ -596,8 +593,75 @@ function WeeklyPanel({ r, ctx, proj }: { r: LifestyleReport; ctx?: CommentCtx; p
   );
 }
 
+/**
+ * 누적 마감 피드백 — 연도 단위 총평(마감 보고서 첫 줄) + 분기·반기 실적.
+ * 총평·브랜드·지점 코멘트는 연도 키로 저장돼 1~11월 → 1~12월 갱신 후에도 남는다.
+ */
+function ClosingPanel({ r, ctx, trend }: { r: LifestyleReport; ctx: CommentCtx; trend: LifestyleTrend | null }) {
+  const summary = ctx.map.get(commentKey("summary", ""));
+  const isClosed = r.through?.endsWith("-12") ?? false;
+  const rows = trend && trend.year === r.period ? trendPeriods(trend) : [];
+  const notes = (r.comments ?? []).filter((c) => c.targetType !== "summary").length;
+  return (
+    <div className="border-[2px] border-[#0a0a0a] bg-white p-4 shadow-[3px_3px_0_0_#0a0a0a]">
+      <p className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-[#0a0a0a]/65">
+        {r.period}년 {isClosed ? "연간 마감" : "누적"} 피드백{" "}
+        <span className="normal-case font-bold text-[#0a0a0a]/45">
+          — {r.periodNote}{!isClosed && " · 12월 마감 파일을 올리면 같은 코멘트가 그대로 이어집니다"}
+        </span>
+      </p>
+      <div className="mb-3 border-[2px] border-dashed border-[#0a0a0a]/30 bg-[#FAF7EC] px-3 py-2">
+        <p className="mb-1 text-[10.5px] font-extrabold text-[#0a0a0a]/60">
+          {r.period}년 총평 (마감 보고서 첫 줄 · 비우면 자동 문장) · 브랜드·지점 코멘트 {notes}건은 아래 표의 💬로
+        </p>
+        <CommentEditor scope={ctx.scope} ym={ctx.ym} targetType="summary" targetKey="" existing={summary}
+          placeholder="예: 신규 3개점 출점으로 면적 +8%, 기존점은 하반기 모던하우스 리뉴얼 효과로 일평당 회복. 27년 과제: 하위 지점 MD 개편" />
+      </div>
+      {rows.length > 0 ? (
+        <table className="w-full text-[11.5px]">
+          <thead className="bg-[#F1ECDB] text-[#0a0a0a]">
+            <tr>
+              <th className="px-2 py-1 text-left">기간</th>
+              <th className="px-2 py-1 text-right">{trend!.year} 매출</th>
+              <th className="px-2 py-1 text-right">{trend!.prevYear} 같은 달</th>
+              <th className="px-2 py-1 text-right">증감</th>
+              <th className="px-2 py-1 text-right">전년비</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p) => (
+              <tr key={p.label} className={`border-t border-slate-100 ${p.label === "연간" ? "bg-yellow-100 font-extrabold" : p.label.endsWith("반기") ? "bg-[#FAF7EC]" : ""}`}>
+                <td className="px-2 py-1 font-bold">
+                  {p.label}
+                  {p.partial && <span className="ml-1 text-[10px] font-bold text-[#0a0a0a]/45">({p.months[0]}~{p.months[p.months.length - 1]}월)</span>}
+                </td>
+                <td className="px-2 py-1 text-right font-mono tabular-nums">{eok(p.s1)}억</td>
+                <td className="px-2 py-1 text-right font-mono tabular-nums text-slate-500">{eok(p.s0)}억</td>
+                <td className="px-2 py-1 text-right font-mono tabular-nums">{eokS(p.s1 - p.s0)}억</td>
+                <td className="px-2 py-1 text-right font-mono font-bold tabular-nums"
+                  style={{ color: p.growthPct == null ? "#94a3b8" : p.growthPct >= 0 ? "#0d9e6e" : "#e53e3e" }}>
+                  {p.growthPct == null ? "—" : pctS(p.growthPct)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <p className="text-[11.5px] font-bold text-[#0a0a0a]/55">
+          분기·반기 실적은 &lsquo;오프라인 월별 이력(5·M)&rsquo; 파일을 올리면 표시됩니다.
+        </p>
+      )}
+      <p className="mt-2 text-[10px] font-medium text-[#0a0a0a]/45">
+        분기·반기는 월별 이력 기준(같은 달끼리 비교). 위 KPI·분해는 누적 파일 기준이라 금액이 조금 다를 수 있습니다.
+      </p>
+    </div>
+  );
+}
+
 /** 코멘트 편집 상태 공유 (V6) */
 interface CommentCtx {
+  scope: LifestyleScope;
+  /** 당월 'YYYY-MM' / 누적 'YYYY' */
   ym: string;
   map: Map<string, ReportComment>;
   editing: string | null;
@@ -613,7 +677,7 @@ function CommentRow({ ctx, type, k, cols }: { ctx: CommentCtx; type: "brand" | "
     <tr className="bg-[#FFFBEA]">
       <td colSpan={cols} className="px-3 py-1.5">
         {open
-          ? <CommentEditor ym={ctx.ym} targetType={type} targetKey={k} existing={existing} onClose={() => ctx.setEditing(null)} />
+          ? <CommentEditor scope={ctx.scope} ym={ctx.ym} targetType={type} targetKey={k} existing={existing} onClose={() => ctx.setEditing(null)} />
           : <p className="text-[11.5px] font-bold text-[#0a0a0a]/75">💬 {existing?.body}</p>}
       </td>
     </tr>

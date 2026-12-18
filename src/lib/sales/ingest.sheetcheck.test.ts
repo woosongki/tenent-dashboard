@@ -7,9 +7,9 @@ type Row = (string | number | null)[];
 const mh = (code: string, store: string, s: number, ps: number): Row =>
   ["FAA", "모던 특정", "B845", "모던하우스공통(MODERN HOUSE", code, store, s, ps, 0, s / 10, ps / 10];
 
-function wb(py: { gs: number; bc: number; extra?: boolean }): ArrayBuffer {
+function wb(py: { gs: number; bc: number; extra?: boolean }, q = "2026-12-01 - 2026-12-06"): ArrayBuffer {
   const main: Row[] = [
-    ["일매출2기간비교분석"], ["조회1(일)", "2026-12-01 - 2026-12-06", "조회2(일)", "2025-12-02 - 2025-12-07"], [],
+    ["일매출2기간비교분석"], ["조회1(일)", q, "조회2(일)", "2025-12-02 - 2025-12-07"], [],
     ["", "", "", "", "", "", "총 매출액", "총 매출액", "", "매출 총 이익", "매출 총 이익"],
     ["", "", "", "", "", "구조", "2026-12-01", "2025-12-02", "", "2026-12-01", "2025-12-02"],
     ["구매그룹(Now:손익센터)", null, "브랜드(Now)", null, "지점(Now)", "", "KRW", "KRW", "%", "KRW", "KRW"],
@@ -59,5 +59,20 @@ describe("시트 대조 (R7)", () => {
     const cur = meta.salesCheck.find((c) => c.label === "당기")!;
     expect(cur.main).toBe(1000);
     expect(cur.gapPct).toBe(0);
+  });
+});
+
+describe("누적 파일 마감월 인식 (through_ym)", () => {
+  it("조회기간 끝 월을 마감월로 — 1~11월 누적이면 11", () => {
+    const { meta } = buildOfflineRowsWithMeta(wb({ gs: 1000, bc: 1000 }, "2026-01-01 - 2026-11-30"), "2026", "2025");
+    expect(meta.throughMm).toBe("11");
+  });
+  it("조회기간이 없으면 null (화면 기준월로 저장 + 경고)", () => {
+    const { meta } = buildOfflineRowsWithMeta(wb({ gs: 1000, bc: 1000 }, ""), "2026", "2025");
+    expect(meta.throughMm).toBeNull();
+  });
+  it("당월 파일에는 적용하지 않는다", () => {
+    const { meta } = buildOfflineRowsWithMeta(wb({ gs: 1000, bc: 1000 }), "2026-12", "2025-12");
+    expect(meta.throughMm).toBeNull();
   });
 });

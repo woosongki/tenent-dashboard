@@ -11,7 +11,7 @@
 //   9.온라인(당월) → buildOnlineRows("month") → sales_online_monthly(label=ym)
 
 import * as XLSX from "xlsx";
-import { daysInMonth, rangeDays } from "./periods";
+import { daysInMonth, rangeDays, rangeEndYm } from "./periods";
 
 type Cell = string | number | boolean | null | undefined;
 type Grid = Cell[][];
@@ -284,6 +284,11 @@ export interface OfflineMeta {
   salesCheck: { label: string; main: number; pyeong: number; gapPct: number }[];
   /** 업로드 전 확인할 경고 문구 */
   warnings: string[];
+  /**
+   * 누적 파일의 마감월 'MM' (파일 조회기간에서 인식, 누적만). null 이면 화면 기준월로 대신 저장.
+   * 예전엔 항상 화면 기준월(당월)을 써서, 1~11월 누적을 12월 당월과 함께 올리면 12월 마감으로 저장됐다.
+   */
+  throughMm?: string | null;
 }
 
 /** 시트 간 차이 경고 기준 — 1% (ERP 두 시트는 평소에도 ±0.2% 안팎 어긋난다: 6일·13일 파일 실측) */
@@ -296,6 +301,22 @@ function mode(xs: number[]): number | null {
   let best: number | null = null, n = 0;
   for (const [k, v] of m) if (v > n) { best = k; n = v; }
   return best;
+}
+
+/** 누적 파일 마감월 — 매출비교 시트 상단 조회기간의 끝 월 (당기 연도와 같을 때만) */
+function parseCumThroughMm(wb: XLSX.WorkBook, year: string): string | null {
+  const name = findMainSheet(wb);
+  const ws = name ? wb.Sheets[name] : undefined;
+  if (!ws) return null;
+  const rows = toGrid(ws);
+  for (let i = 0; i < Math.min(rows.length, 5); i++) {
+    for (const v of rows[i] ?? []) {
+      if (typeof v !== "string") continue;
+      const ym = rangeEndYm(v);
+      if (ym && ym.startsWith(`${year}-`)) return ym.slice(5, 7);   // 첫 번째 = 조회1(당기)
+    }
+  }
+  return null;
 }
 
 function parseQueryRangeDays(wb: XLSX.WorkBook): number | null {
@@ -368,6 +389,7 @@ export function buildOfflineRowsWithMeta(buf: ArrayBuffer, periodCur: string, pe
     partialRows: cumDays ? rowDays.filter((d) => d < cumDays).length : 0,
     salesCheck: [],
     warnings: [],
+    throughMm: /^\d{4}$/.test(periodCur) ? parseCumThroughMm(wb, periodCur) : null,
   };
   // R7: 매출비교 vs 평당 시트 — 두 시트에 모두 있는 (지점|복종|브랜드)만 비교.
   //   평당 시트는 면적 있는 매장만 담아 전체 합계는 원래 7~9% 작다(커버리지 차이) → 합계 비교는 의미 없음.

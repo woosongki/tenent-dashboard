@@ -2,7 +2,7 @@ import "server-only";
 import { createServiceClient } from "@/lib/supabase/service";
 import { isOthersBrand } from "./labels";
 import { cumDays as cumDaysOf, daysInMonth, prevYearYm } from "./periods";
-import { compareSnapshots, computeLifestyleReport, computeLifestyleTrend, isModernHouse, snapshotPoint, type LifestyleTrend, type ReportComment, type TrendRow, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
+import { COMMENT_SCOPE, compareSnapshots, computeLifestyleReport, computeLifestyleTrend, isModernHouse, snapshotPoint, type LifestyleTrend, type ReportComment, type TrendRow, type LifestyleInput, type LifestyleReport, type LifestyleScope, type NRow } from "./lifestyleReportCore";
 
 // 라이프스타일 부문 실적 리포트 — "면적 늘어서 오른 것 아니냐" 도전에 답하기 위한 성장 분해.
 //
@@ -78,8 +78,10 @@ async function loadCum(): Promise<Loaded | null> {
     area: r.area / (r.p === cur ? dc : dp),
   }));
   const throughMonth = through ? Number(through.slice(5, 7)) : null;
-  const periodNote = throughMonth ? `1~${throughMonth}월 누적 (${dc}일)` : `연 누적 (${dc}일)`;
-  return { scope: "cum", cur, prev, rows, daysCur: dc, daysPrev: dp, curLabel: `${cur} 누적`, prevLabel: `${prev} 누적`, days: dc, dayNoun: "누적일", periodNote };
+  const periodNote = throughMonth === 12
+    ? `연간 마감 1~12월 (${dc}일)`
+    : throughMonth ? `1~${throughMonth}월 누적 (${dc}일)` : `연 누적 (${dc}일)`;
+  return { scope: "cum", cur, prev, rows, daysCur: dc, daysPrev: dp, curLabel: `${cur} 누적`, prevLabel: `${prev} 누적`, days: dc, dayNoun: "누적일", periodNote, through };
 }
 
 /** 전체 / 모던하우스 제외(U4) 두 보기 — 같은 로딩 결과로 계산만 두 번. */
@@ -99,20 +101,19 @@ export async function getLifestyleReport(scope: LifestyleScope, warn?: LoadWarn)
   const L = scope === "month" ? await loadMonth() : await loadCum();
   if (!L) return null;
   const pair = { all: computeLifestyleReport(L), exModern: computeLifestyleReport(L, isModernHouse) };
-  if (scope === "month") {
-    await attachWeekly(L, pair, warn);
-    const comments = await loadComments(L.cur, warn);
-    pair.all.comments = comments;
-    pair.exModern.comments = comments;
-  }
+  if (scope === "month") await attachWeekly(L, pair, warn);
+  // 코멘트: 당월은 기준월(YYYY-MM), 누적은 연도(YYYY) 단위 — 누적 마감 피드백(26년 마감 보고)
+  const comments = await loadComments(scope, L.cur, warn);
+  pair.all.comments = comments;
+  pair.exModern.comments = comments;
   return pair;
 }
 
 /** 담당자 코멘트(V6) — 테이블이 없으면(SQL 미적용) 빈 목록. */
-async function loadComments(ym: string, warn?: LoadWarn): Promise<ReportComment[]> {
+async function loadComments(scope: LifestyleScope, period: string, warn?: LoadWarn): Promise<ReportComment[]> {
   const { data, error } = await createServiceClient().from("sales_report_comments")
     .select("target_type, target_key, body, author_name, updated_at")
-    .eq("scope", "lifestyle").eq("ym", ym);
+    .eq("scope", COMMENT_SCOPE[scope]).eq("ym", period);
   if (error) {
     console.error("[lifestyleReport] 코멘트 로드 건너뜀:", error.message);
     warn?.(`담당자 코멘트를 불러오지 못했습니다: ${hint(error.message, "sales_weekly_v3.sql")}`);

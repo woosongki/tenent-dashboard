@@ -30,6 +30,20 @@ export function prevYearYm(ym: string): string {
 
 const RANGE_RE = /(\d{4})-(\d{2})-(\d{2})\s*[-~]\s*(\d{4})-(\d{2})-(\d{2})/;
 
+/**
+ * 조회기간 텍스트 → 끝 월 'YYYY-MM' (누적 파일의 마감월). 형식이 아니면 null.
+ *   'YYYY-MM-DD - YYYY-MM-DD' · 'YYYY.MM - YYYY.MM' · 'YYYY-MM ~ YYYY-MM' · 'YYYY년 1~11월'
+ */
+export function rangeEndYm(text: string): string | null {
+  const d = text.match(RANGE_RE);
+  if (d) return `${d[4]}-${d[5]}`;
+  const m = text.match(/(\d{4})[.-](\d{1,2})\s*[-~]\s*(\d{4})[.-](\d{1,2})(?![.\d-])/);
+  if (m && +m[4] >= 1 && +m[4] <= 12) return `${m[3]}-${m[4].padStart(2, "0")}`;
+  const k = text.match(/(\d{4})\s*년\s*(\d{1,2})\s*[~-]\s*(\d{1,2})\s*월/);
+  if (k && +k[3] >= 1 && +k[3] <= 12) return `${k[1]}-${k[3].padStart(2, "0")}`;
+  return null;
+}
+
 /** 'YYYY-MM-DD - YYYY-MM-DD' 텍스트 → 양끝 포함 일수. 형식이 아니면 null. */
 export function rangeDays(text: string): number | null {
   const m = text.match(RANGE_RE);

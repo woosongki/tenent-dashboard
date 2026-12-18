@@ -34,6 +34,8 @@ export interface LifestyleInput {
   cur: string; prev: string; rows: NRow[];
   daysCur: number; daysPrev: number;
   curLabel: string; prevLabel: string; days: number; dayNoun: string; periodNote: string;
+  /** 누적 마감월 'YYYY-MM' (누적만) — 12월이면 연간 마감 */
+  through?: string | null;
 }
 
 export interface LifestyleStoreLine {
@@ -78,6 +80,10 @@ export interface LifestyleCell {
 
 export interface LifestyleReport {
   scope: LifestyleScope;
+  /** 기준 기간 키 — 당월 'YYYY-MM', 누적 'YYYY'. 코멘트 저장 키 */
+  period: string;
+  /** 누적 마감월 'YYYY-MM' (누적만) */
+  through?: string | null;
   curLabel: string; prevLabel: string; days: number; dayNoun: string;
   /** 실제 집계 구간 설명 (U5) — 예: "12월 1~6일 누적 (월 중간)", "1~11월 누적" */
   periodNote: string;
@@ -106,8 +112,15 @@ export interface LifestyleReport {
   week?: WeekCompare | null;
   /** 당월 주차별 누적 추이 (V1) — 업로드된 스냅샷마다 1점, 일수 오름차순 */
   series?: SnapshotPoint[];
-  /** 담당자 코멘트 (V6) — 당월 기준월 단위 */
+  /** 담당자 코멘트 (V6) — 당월은 기준월, 누적은 연도 단위(1~11월→1~12월 갱신에도 유지) */
   comments?: ReportComment[];
+}
+
+/** 코멘트 저장 scope (sales_report_comments.scope) — 당월/누적 분리 */
+export const COMMENT_SCOPE: Record<LifestyleScope, string> = { month: "lifestyle", cum: "lifestyle_cum" };
+/** 코멘트 기간 키 형식 — 당월 'YYYY-MM', 누적 'YYYY' */
+export function isValidCommentPeriod(scope: LifestyleScope, period: string): boolean {
+  return scope === "month" ? /^\d{4}-\d{2}$/.test(period) : /^\d{4}$/.test(period);
 }
 
 export type CommentTarget = "summary" | "brand" | "store";
@@ -302,7 +315,8 @@ export function computeLifestyleReport(L: LifestyleInput, excludeBrand?: (brand:
   const total = sCur - sPrev;
 
   return {
-    scope: L.scope, curLabel: L.curLabel, prevLabel: L.prevLabel, days: L.days, dayNoun: L.dayNoun, periodNote: L.periodNote,
+    scope: L.scope, period: L.cur, through: L.through ?? null,
+    curLabel: L.curLabel, prevLabel: L.prevLabel, days: L.days, dayNoun: L.dayNoun, periodNote: L.periodNote,
     totals: {
       salesCur: sCur, salesPrev: sPrev, salesDelta: total, salesGrowthPct: pct1(total, sPrev),
       areaCur: round1(aCur), areaPrev: round1(aPrev), areaDelta: round1(aCur - aPrev), areaGrowthPct: pct1(aCur - aPrev, aPrev),
@@ -369,6 +383,36 @@ export function computeLifestyleTrend(
     });
   }
   return { year, prevYear, months };
+}
+
+// ── 분기·반기 요약 (누적 마감 보고) ─────────────────────────────────────────
+export interface TrendPeriodRow {
+  label: string;                // "1월" | "1분기" | "상반기" | "연간"
+  months: number[];             // 포함 월 (당년 실적이 있는 달만)
+  s1: number; s0: number; growthPct: number | null;
+  /** 당년 실적이 없는 달이 섞여 일부 기간만 집계됨 */
+  partial: boolean;
+}
+
+/**
+ * 월별 추이 → 분기·반기·연간 합계. 같은 달끼리만 비교(당년 실적이 있는 달의 전년만 합산) —
+ * 1~11월 누적일 때 4분기를 10~11월 대 10~11월로 비교해 "전년 12월 포함" 착시를 막는다.
+ */
+export function trendPeriods(t: LifestyleTrend): TrendPeriodRow[] {
+  const groups: [string, number[]][] = [
+    ["1분기", [1, 2, 3]], ["2분기", [4, 5, 6]], ["3분기", [7, 8, 9]], ["4분기", [10, 11, 12]],
+    ["상반기", [1, 2, 3, 4, 5, 6]], ["하반기", [7, 8, 9, 10, 11, 12]], ["연간", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]],
+  ];
+  const byM = new Map(t.months.map((m) => [m.m, m]));
+  const out: TrendPeriodRow[] = [];
+  for (const [label, ms] of groups) {
+    const have = ms.filter((m) => byM.get(m)?.s1 != null);
+    if (have.length === 0) continue;
+    const s1 = have.reduce((a, m) => a + (byM.get(m)!.s1 ?? 0), 0);
+    const s0 = have.reduce((a, m) => a + (byM.get(m)!.s0 ?? 0), 0);
+    out.push({ label, months: have, s1, s0, growthPct: s0 > 0 ? pct1(s1 - s0, s0) : null, partial: have.length < ms.length });
+  }
+  return out;
 }
 
 // ── 주간 비교 계산 (V1) ──────────────────────────────────────────────────
